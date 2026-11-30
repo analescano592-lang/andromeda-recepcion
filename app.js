@@ -59,7 +59,7 @@ const academySeed = () => [
 const planesSGSeed = () => [1, 2, 3].map(n => ({ id: uid(), nombre: `${n} clase${n > 1 ? 's' : ''} por semana`, veces: n, precio: 0 }));
 function emptyDb(conPrecios = true) {
   const d = {
-    version: 5,
+    version: 6,
     config: {
       inicioControl: thisMonth(), ultimoBackup: '', recepcionistas: [], proxRecibo: 1,
       tramos: defTramos(), recargo: 20,
@@ -75,7 +75,7 @@ function emptyDb(conPrecios = true) {
     horarios: [], asist: [], talleres: [], tallerIns: [], competencias: [], compPart: [], productos: [], muestras: [], entradas: [],
     ciclos: [], tarifas: [],
   };
-  if (conPrecios) migrarPrecios(d);
+  if (conPrecios) { migrarPrecios(d); migrarCategorias(d); }
   return d;
 }
 /** Precio "viejo" de un grupo (cuota base + cambios por mes). Sólo se usa para migrar a tarifas. */
@@ -115,8 +115,17 @@ function migrarPrecios(d) {
     });
   }
 }
+/** La cuota de los grupos se define por categoría (Elite / Competencia / Recreativo), no por grupo. */
+function migrarCategorias(d) {
+  for (const t of d.tarifas || []) for (const k of ['elite', 'competencia', 'recreativo']) {
+    if (Array.isArray(t.v['cat:' + k])) continue;
+    const vals = d.grupos.filter(g => g.categoria === k).map(g => t.v[g.id]).filter(Array.isArray);
+    t.v['cat:' + k] = (vals.sort((a, b) => (+b[2] || 0) - (+a[2] || 0))[0] || [0, 0, 0]).map(n => +n || 0);
+  }
+}
 function normalize(d) {
-  if ((+d.version || 0) < 5) { try { localStorage.setItem(`andromeda-copia-antes-v5-${todayISO()}`, JSON.stringify(d)); } catch (e) { /* sin espacio */ } }
+  const ver = +d.version || 0;
+  if (ver < 6) { try { localStorage.setItem(`andromeda-copia-antes-v${ver < 5 ? 5 : 6}-${todayISO()}`, JSON.stringify(d)); } catch (e) { /* sin espacio */ } }
   const s = emptyDb(false);
   for (const k of Object.keys(s)) if (d[k] == null) d[k] = s[k];
   d.config = { ...s.config, ...d.config };
@@ -154,7 +163,8 @@ function normalize(d) {
   }
   d.pagos.forEach(p => { if (p.historico == null) p.historico = !p.movId; });
   d.entradas.forEach(e => { if (e.rendidoPrevio == null) { e.rendidoPrevio = +e.rendido || 0; delete e.rendido; } });
-  d.version = 5;
+  migrarCategorias(d);
+  d.version = 6;
   return d;
 }
 function load() {
@@ -164,9 +174,19 @@ function load() {
 let db = load();
 let recep = localStorage.getItem(RECEP_KEY) || '';
 let _ix = null;
-function save() {
+/* Deshacer: antes de cada guardado se conserva una copia del estado anterior con el nombre de la acción. */
+let ultimoEstado = null, accionActual = null;
+const marcarAccion = t => { accionActual = t; };
+function save(opts = {}) {
   _ix = null;
-  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  const json = JSON.stringify(db);
+  if (!opts.sinDeshacer && ultimoEstado !== null && json !== ultimoEstado) {
+    undoStack.push({ ts: new Date().toISOString(), label: accionActual || 'Cambio de datos', recep, estado: ultimoEstado });
+    while (undoStack.length > 15) undoStack.shift();
+    persistirDeshacer();
+  }
+  ultimoEstado = json; accionActual = null;
+  try { localStorage.setItem(KEY, json); }
   catch (e) { toast('No se pudo guardar: ' + e.message, 'err'); }
 }
 
@@ -185,7 +205,7 @@ const activo = a => !a.fechaBaja;
 const nombreAl = a => a ? `${a.apellido}, ${a.nombre}` : '—';
 const nombreCompleto = a => a ? `${a.nombre} ${a.apellido}` : '';
 const byName = (a, b) => nombreAl(a).localeCompare(nombreAl(b), 'es');
-const gruposOrdenados = div => db.grupos.filter(g => !div || (div === 'academy') === (g.categoria === 'academy')).sort((a, b) => CAT_ORDER[a.categoria] - CAT_ORDER[b.categoria] || a.nombre.localeCompare(b.nombre, 'es'));
+const gruposOrdenados = (div, incl = false) => db.grupos.filter(g => (incl || !g.inactivo) && (!div || (div === 'academy') === (g.categoria === 'academy'))).sort((a, b) => CAT_ORDER[a.categoria] - CAT_ORDER[b.categoria] || a.nombre.localeCompare(b.nombre, 'es'));
 const schoolGroups = a => a.grupoIds.map(grupo).filter(g => g && g.categoria !== 'academy');
 const acadDe = a => a.acad ? grupo(a.acad) : null;
 const esMiembro = (a, gid) => a.grupoIds.includes(gid) || a.acad === gid;
@@ -231,13 +251,15 @@ const nombreTarifa = t => t ? (t.nombre || (t.desde <= '2000-01' ? 'Valores vige
 const vigenciaTxt = t => { const T = tarifasOrd(), i = T.indexOf(t), sig = T[i + 1]; return `${t.desde <= '2000-01' ? 'desde el inicio' : 'desde ' + fmtMonth(t.desde)}${sig ? ' hasta ' + fmtMonth(addMonth(sig.desde, -1)) : ' en adelante'}`; };
 /** Los 3 importes fijos [temprana, intermedia, normal] de un concepto en el mes m. */
 const tri = (m, key) => { const v = tarifaDe(m)?.v?.[key]; return Array.isArray(v) ? v.map(n => +n || 0) : [0, 0, 0]; };
+/** Cuota de un grupo: los grupos de Dance School toman el valor de su categoría; las categorías de Academy tienen el suyo. */
+const triGrupo = (m, g) => g.categoria === 'academy' ? tri(m, g.id) : tri(m, 'cat:' + g.categoria);
 /** Adicional fijo (no cambia según el día de pago). */
 const extra = (m, key) => +(tarifaDe(m)?.x?.[key]) || 0;
 const extrasAcademy = (a, m = thisMonth()) => sum(a.especIds || [], id => extra(m, 'esp:' + id));
 /** Qué incluye la cuota mensual de un alumno: cada línea tiene sus 3 importes [temprana, intermedia, normal]. */
 function composicion(a, m) {
   const L = [], gs = schoolGroups(a), ac = acadDe(a), conGrupo = gs.length > 0, fijo = n => [n, n, n];
-  for (const g of gs) L.push({ txt: `Grupo ${g.nombre}`, t: tri(m, g.id) });
+  for (const g of gs) L.push({ txt: `Grupo ${g.nombre}`, t: triGrupo(m, g) });
   let caIncl = false;
   if (ac) {
     if (conGrupo) {
@@ -390,7 +412,7 @@ function resumenCaja(dia) {
   const inicial = c ? +c.inicial || 0 : 0;
   return { c, ms, inicial, ingresosEf, egresos, esperado: inicial + ingresosEf - egresos, mp: sum(ms.filter(m => m.medio === 'Mercado Pago'), m => m.monto), tr: sum(ms.filter(m => m.medio === 'Transferencia'), m => m.monto), total: sum(ms.filter(m => m.monto > 0), m => m.monto) };
 }
-const compTxt = m => m.medio === 'Efectivo' ? (m.comp?.nro ? `Comp. Nº ${m.comp.nro}` : '') : (m.comp?.ult4 ? `WhatsApp ✓ · ···${m.comp.ult4}` : '');
+const compTxt = m => m.medio === 'Efectivo' ? (m.comp?.nro ? `Comp. Nº ${m.comp.nro}` : (m.comp?.migrado ? 'Sistema anterior' : '')) : (m.comp?.ult4 ? `${m.comp.wa ? 'WhatsApp ✓ · ' : ''}···${m.comp.ult4}` : (m.comp?.migrado ? 'Sistema anterior' : ''));
 function needRecep() {
   if (!db.config.recepcionistas.length) { toast('Primero cargá los nombres de recepción en Configuración', 'err'); location.hash = 'config'; return false; }
   if (!recep || !db.config.recepcionistas.includes(recep)) { toast('Elegí quién está atendiendo (arriba a la izquierda)', 'err'); $('#recepSel')?.focus(); return false; }
@@ -416,11 +438,12 @@ function abrirCajaForm(next) {
     onSubmit: v => { db.cajas.push({ dia: d, inicial: +v('inicial') || 0, abre: recep, abreTs: new Date().toISOString(), cerrada: false, retro: retro || undefined }); toast(`Caja del ${fmtDate(d)} abierta`); }
   });
 }
-function registrarMov({ area, concepto, alumnoId = null, persona = '', items = [], monto, medio, comp = {} }) {
-  const now = new Date(), retro = esRetro();
-  const m = { id: uid(), ts: now.toISOString(), dia: hoy(), hora: retro ? '—' : `${pad(now.getHours())}:${pad(now.getMinutes())}`, area, concepto, alumnoId, persona: persona || nombreCompleto(alumno(alumnoId)), items, monto: Math.round(monto), medio, comp, recep, anulado: null };
-  if (retro) m.retro = { cargado: now.toISOString() };
+function registrarMov({ area, concepto, alumnoId = null, persona = '', items = [], monto, medio, comp = {}, dia = null, migracion = false }) {
+  const now = new Date(), d = dia || hoy(), retro = d !== todayISO();
+  const m = { id: uid(), ts: now.toISOString(), dia: d, hora: retro ? '—' : `${pad(now.getHours())}:${pad(now.getMinutes())}`, area, concepto, alumnoId, persona: persona || nombreCompleto(alumno(alumnoId)), items, monto: Math.round(monto), medio, comp, recep, anulado: null };
+  if (retro) m.retro = { cargado: now.toISOString(), ...(migracion ? { migracion: true } : {}) };
   db.movs.push(m);
+  marcarAccion(`${monto < 0 ? 'Egreso' : 'Cobro'} ${money(Math.abs(monto))} · ${concepto}${m.persona ? ' (' + m.persona + ')' : ''}`);
   return m;
 }
 function cobroModal({ titulo = 'Cobrar', area, concepto, persona = '', alumnoId = null, items, total, medios = M_BASIC, editable = false, apply, after }) {
@@ -477,10 +500,11 @@ function imprimirLista(titulo, sub, cols, rows, vacias = 0) {
 /* ---------- Estado de la interfaz ---------- */
 const ui = {
   fechaOp: '', cajaDia: todayISO(), cajaVista: 'dia', cajaMes: thisMonth(), tarSel: null,
-  cobQ: '', cobAl: null, cobInit: null, cobSel: {}, cobDesc: '0', cobTramo: 'auto', cobInsc: {}, cobInscModo: {},
+  cobQ: '', cobAl: null, cobInit: null, cobSel: {}, cobDesc: '0', cobTramo: 'auto', cobInsc: {}, cobInscModo: {}, cobExtra: [], cobMonto: {},
+  cpMes: addMonth(thisMonth(), -1), cpG: '', cpFecha: '', cp: {},
   mes: thisMonth(), cTipo: '', cGrupo: '', cEstado: '', cQ: '',
   adG: '', adDesde: addMonth(thisMonth(), -5),
-  grupoCat: '', aQ: '', aGrupo: '', aEstado: 'activos', insTipo: 'grupo', acQ: '',
+  grupoCat: '', aQ: '', aGrupo: '', aEstado: 'activos', insTipo: 'grupo', acQ: '', acCat: '',
   clTab: 'asist', asFecha: todayISO(),
   tSel: null, compSel: null, cart: [],
   mSel: null, mFiltro: '', mGrupo: '', mQ: '',
@@ -550,7 +574,8 @@ function modal(title, body, o = {}) {
     e.preventDefault();
     if (!f.reportValidity()) return;
     const fd = new FormData(f), v = k => String(fd.get(k) ?? '').trim();
-    if (o.onSubmit(v, fd, f) === false) return;
+    marcarAccion(o.accion || title);
+    if (o.onSubmit(v, fd, f) === false) { accionActual = null; return; }
     dlg.close(); save(); render();
     if (o.after) o.after();
   };
@@ -735,10 +760,12 @@ function pendCuotas(a) {
   const cur = mesTrabajo(), ins = (a.fechaInscripcion || cur).slice(0, 7);
   let desde = ins > db.config.inicioControl ? ins : db.config.inicioControl;
   if (desde > addMonth(cur, 2)) desde = addMonth(cur, 2);
-  return monthsBetween(desde, addMonth(cur, 2)).filter(m => !pagoDe(a.id, m) && cuotaMes(a, m) > 0).map(m => ({ key: 'c|' + m, m, comp: composicion(a, m) }));
+  const meses = new Set(monthsBetween(desde, addMonth(cur, 2)));
+  if (ui.cobAl === a.id) (ui.cobExtra || []).forEach(m => meses.add(m));   // meses agregados a mano (ej. octubre del sistema anterior)
+  return [...meses].sort().filter(m => !pagoDe(a.id, m) && cuotaMes(a, m) > 0).map(m => ({ key: 'c|' + m, m, comp: composicion(a, m) }));
 }
 function initCobro(a) {
-  ui.cobSel = {}; ui.cobInit = a.id; ui.cobDesc = String(+a.descuento || 0); ui.cobTramo = 'auto'; ui.cobInsc = {}; ui.cobInscModo = {};
+  ui.cobSel = {}; ui.cobInit = a.id; ui.cobDesc = String(+a.descuento || 0); ui.cobTramo = 'auto'; ui.cobInsc = {}; ui.cobInscModo = {}; ui.cobExtra = []; ui.cobMonto = {};
   const cur = mesTrabajo();
   for (const it of pendCuotas(a)) if (it.m <= cur) ui.cobSel[it.key] = true;
   for (const { c, i, tipo } of ciclosACobrar(a)) {
@@ -751,8 +778,9 @@ function cobroCalc(a) {
   const desc = Math.min(100, Math.max(0, +ui.cobDesc || 0)), O = tramoOpciones();
   const pend = pendCuotas(a).map(it => {
     const tr = ui.cobTramo === 'auto' ? tramoDe(it.m) : O.find(o => o.key === ui.cobTramo) || tramoDe(it.m);
-    const pr = precioTramo(it.comp, tr.key, desc);
-    return { ...it, tr, pr, base: pr.normal, monto: pr.final };
+    const pr = precioTramo(it.comp, tr.key, desc), man = (ui.cobMonto || {})[it.key];
+    const manual = man != null && man !== '' && Math.round(+man) !== pr.final;
+    return { ...it, tr, pr, base: pr.normal, calculado: pr.final, manual, monto: manual ? Math.max(0, Math.round(+man)) : pr.final };
   });
   const sel = pend.filter(it => ui.cobSel[it.key]);
   const inscs = ciclosACobrar(a).map(x => {
@@ -774,8 +802,9 @@ function vCobrar() {
   const k = cobroCalc(a), cur = mesTrabajo(), compHoy = composicion(a, cur), trHoy = tramoDe(cur);
   const rows = k.pend.map(it => `<label class="pick ${ui.cobSel[it.key] ? 'on' : ''}"><input type="checkbox" data-ch="cobItem" data-key="${it.key}" ${ui.cobSel[it.key] ? 'checked' : ''}>
       <span class="pick-main"><strong>Cuota ${fmtMonth(it.m)}</strong><span class="small muted">${it.comp.L.map(l => esc(l.txt)).join(' + ')}</span></span>
-      <span class="pick-calc small"><span class="${it.tr.key === 'rec' ? 'rec' : it.tr.key !== '2' ? 'okc' : ''}">${esc(it.tr.label)}</span><br>${detalleTramo(it.pr, it.tr.key)}${k.desc ? ` · desc. −${k.desc}%` : ''}</span>
+      <span class="pick-calc small"><span class="${it.tr.key === 'rec' ? 'rec' : it.tr.key !== '2' ? 'okc' : ''}">${esc(it.tr.label)}</span><br>${detalleTramo(it.pr, it.tr.key)}${k.desc ? ` · desc. −${k.desc}%` : ''}<br>Importe: <input type="number" class="num wide" min="0" value="${it.monto}" data-ch="cobMonto" data-key="${it.key}" id="f-cm-${it.m}" title="Escribí el importe exacto si pagó otro monto">${it.manual ? ` <span class="rec">a mano (calculado ${money(it.calculado)})</span>` : ''}</span>
       <strong class="pick-m">${money(it.monto)}</strong></label>`).join('');
+  const agregarMes = `<div class="add-mes"><span class="small muted">¿Falta un mes? Agregá la cuota de cualquier mes:</span><input type="month" id="f-cobAddMes" max="${addMonth(cur, 12)}"><button class="btn sm" data-act="cobAddMes">Agregar mes</button></div>`;
   const inscRows = k.inscs.map(x => {
     const { c, i } = x, key = 'i|' + c.anio, on = !!ui.cobSel[key];
     const tit = `Inscripción ciclo ${c.anio}${x.tipo === 'proximo' ? ' (anticipada)' : x.tipo === 'anterior' ? ' (adeudada)' : ''}${x.modo === 2 ? (i.pagado ? ' · 2do pago (cancelación)' : ' · 1er pago de 2') : ''}`;
@@ -796,6 +825,7 @@ function vCobrar() {
         <div><button class="lnk" data-act="ficha" data-id="${a.id}">Ver ficha</button><button class="lnk" data-act="cobLimpiar">Cambiar de alumno</button></div></div>
       ${tabla ? `<p class="small muted" style="margin:0 0 6px">Cuota de ${fmtMonth(cur)} según el día de pago (${esc(nombreTarifa(tarifaDe(cur)))}):</p>${tabla}` : ''}
       ${rows || inscRows ? `<p class="small muted">Tildá lo que paga${esRetro() ? ` (fecha de pago ${fmtDate(hoy())})` : ' hoy'}:</p><div class="picks">${inscRows}${rows}</div>` : empty('No tiene nada pendiente. Está al día.')}
+      ${agregarMes}
       <div class="cob-opts">
         ${field('Precio de la cuota', `<select id="f-cobTramo" data-ch="ui" data-key="cobTramo">${opts([['auto', 'Automático según la fecha de pago'], ...tramoOpciones().map(o => [o.key, o.label])], ui.cobTramo)}</select>`)}
         ${field('Descuento extra (%)', `<input type="number" min="0" max="100" step="0.5" id="f-cobDesc" data-ch="ui" data-key="cobDesc" value="${esc(ui.cobDesc)}">`)}
@@ -818,7 +848,7 @@ function confirmarCobro() {
   if (k.sel.some(it => pagoDe(a.id, it.m))) { toast('Alguna cuota ya figura pagada. Revisá la selección.', 'err'); ui.cobInit = null; render(); return; }
   const items = [];
   for (const x of k.inscSel) items.push({ tipo: 'inscripcion', ciclo: x.c.anio, modo: x.modo, total: x.i.total, txt: `Inscripción ciclo ${x.c.anio}${x.modo === 2 ? (x.i.pagado ? ' · 2do pago' : ' · 1er pago') : ''}${x.monto < x.i.saldo && x.modo !== 2 ? ' (parcial)' : ''}`, monto: x.monto });
-  for (const it of k.sel) items.push({ tipo: 'cuota', mes: it.m, base: it.pr.normal, tramoKey: it.tr.key, tramo: it.tr.label, importeTramo: it.pr.bruto, recargoPct: it.pr.pctRec, recargo: it.pr.recargo, desc: k.desc, txt: `Cuota ${fmtMonth(it.m)} · ${it.tr.key === 'rec' ? `normal ${money(it.pr.normal)} + ${it.pr.pctRec}% recargo` : TRAMO_NOM[+it.tr.key]}`, monto: it.monto });
+  for (const it of k.sel) items.push({ tipo: 'cuota', mes: it.m, base: it.pr.normal, tramoKey: it.tr.key, tramo: it.tr.label, importeTramo: it.pr.bruto, recargoPct: it.pr.pctRec, recargo: it.pr.recargo, desc: k.desc, manual: it.manual || undefined, txt: `Cuota ${fmtMonth(it.m)} · ${it.manual ? 'importe ingresado a mano' : it.tr.key === 'rec' ? `normal ${money(it.pr.normal)} + ${it.pr.pctRec}% recargo` : TRAMO_NOM[+it.tr.key]}`, monto: it.monto });
   const concepto = [...k.inscSel.map(x => `Inscripción ${x.c.anio}`), k.sel.length ? `Cuota ${k.sel.map(it => fmtMonthShort(it.m)).join(', ')}` : ''].filter(Boolean).join(' + ');
   const area = !schoolGroups(a).length && a.acad ? 'academy' : (k.sel.length ? 'cuota' : 'inscripcion');
   cobroModal({
@@ -826,7 +856,7 @@ function confirmarCobro() {
     apply: mov => {
       a.inscs = a.inscs || {};
       for (const it of items.filter(x => x.tipo === 'inscripcion')) if (!a.inscs[it.ciclo]) a.inscs[it.ciclo] = { total: it.total, pagos: it.modo, previo: 0, previoFecha: '' };
-      for (const it of items.filter(x => x.tipo === 'cuota')) db.pagos.push({ id: uid(), alumnoId: a.id, periodo: it.mes, monto: it.monto, base: it.base, tramoKey: it.tramoKey, tramo: it.tramo, importeTramo: it.importeTramo, recargoPct: it.recargoPct, recargo: it.recargo, desc: it.desc, movId: mov.id, historico: false, fecha: mov.dia, medio: mov.medio });
+      for (const it of items.filter(x => x.tipo === 'cuota')) db.pagos.push({ id: uid(), alumnoId: a.id, periodo: it.mes, monto: it.monto, base: it.base, tramoKey: it.tramoKey, tramo: it.tramo, importeTramo: it.importeTramo, recargoPct: it.recargoPct, recargo: it.recargo, desc: it.desc, manual: it.manual, movId: mov.id, historico: false, fecha: mov.dia, medio: mov.medio });
       ui.cobInit = null;
     }
   });
@@ -985,10 +1015,11 @@ function vGrupos() {
   return `${head('Dance School · Grupos', 'Integrantes, cupos, inscripción y cuota de cada grupo', `<button class="btn" data-act="aumento">Aplicar aumento</button><button class="btn primary" data-act="grupoNuevo" data-cat="${f || 'recreativo'}">+ Nuevo grupo</button>`)}
   <div class="kpis">${kpi('Alumnos en grupos', db.alumnos.filter(a => activo(a) && schoolGroups(a).length).length, `${school.length} grupos`, 'acc')}${['elite', 'competencia', 'recreativo'].map(k => { const gsk = school.filter(g => g.categoria === k); return kpi(`Grupos ${CATS[k].toLowerCase()}`, `${new Set(db.alumnos.filter(a => activo(a) && a.grupoIds.some(id => gsk.some(g => g.id === id))).map(a => a.id)).size} alumno(s)`, `${gsk.length} grupo(s)`); }).join('')}</div>
   ${chipsUi('grupoCat', [['', 'Todos', school.length], ...['elite', 'competencia', 'recreativo'].map(k => [k, CATS[k], school.filter(g => g.categoria === k).length])])}
-  ${gs.length ? `<div class="cards">${gs.map(g => cardGrupo(g, mes)).join('')}</div>` : empty('No hay grupos en esta categoría.')}`;
+  ${gs.length ? `<div class="cards">${gs.map(g => cardGrupo(g, mes)).join('')}</div>` : empty('No hay grupos en esta categoría.')}
+  ${inactivosHtml('school')}`;
 }
 function cardGrupo(g, mes) {
-  const ints = integrantes(g.id), pag = ints.filter(a => pagoDe(a.id, mes)).length, t = tri(mes, g.id), base = t[2];
+  const ints = integrantes(g.id), pag = ints.filter(a => pagoDe(a.id, mes)).length, t = triGrupo(mes, g), base = t[2];
   return `<article class="gcard cat-${g.categoria}">
     <div class="gcard-top">${catBadge(g.categoria)}<div><button class="lnk" data-act="grupoEditar" data-id="${g.id}">Editar</button><button class="lnk del" data-act="grupoBorrar" data-id="${g.id}">Eliminar</button></div></div>
     <h3>${esc(g.nombre)}</h3>
@@ -1011,11 +1042,11 @@ function grupoForm(g, cat) {
     ${field('Horario', `<input name="horario" value="${esc(g.horario)}">`)}
     ${field(esAc ? 'Docentes' : 'Profesor/a', `<input name="profesor" value="${esc(g.profesor)}">`)}
   </div>
-  <h4 class="sub">Cuota mensual${esAc ? ' (sólo Academy)' : ''} · ${esc(nombreTarifa(tv))} <span class="small muted">(${vigenciaTxt(tv)})</span></h4>
+  ${esAc ? `<h4 class="sub">Cuota mensual (sólo Academy) · ${esc(nombreTarifa(tv))} <span class="small muted">(${vigenciaTxt(tv)})</span></h4>
   <div class="fgrid cols3">
     ${[0, 1, 2].map(i => field(`${TRAMO_NOM[i]} (${tramoDias(i)}) $`, `<input name="t${i}" type="number" min="0" value="${esc(t[i])}">`)).join('')}
-  </div>
-  <p class="small muted">Desde el día ${tramosOrd()[2].hasta + 1} se cobra la cuota normal + ${db.config.recargo}%. Para cargar valores nuevos (por ejemplo 2027) sin tocar los anteriores, creá un período nuevo en Configuración → Tarifas.</p>
+  </div>` : `<h4 class="sub">Cuota mensual</h4><p class="small muted" style="margin:0">La cuota la define la <strong>categoría</strong> del grupo (mismo valor para todos los grupos de la categoría). Hoy: ${['elite', 'competencia', 'recreativo'].map(k => `<strong>${CATS[k]}</strong> ${preciosTramo(tri(m, 'cat:' + k))}`).join('<br>')}<br>Se cambia en <a href="#config" data-act="precios">Configuración → Tarifas</a>.</p>`}
+  <p class="small muted">Desde el día ${tramosOrd()[2].hasta + 1} se cobra la cuota normal + ${db.config.recargo}%.</p>
   ${esAc ? `<h4 class="sub">Para alumnos que ya están en un grupo (se suma a la cuota del grupo)</h4><div class="fgrid">
     ${field('Academy para alumno de grupo $', `<input name="acg" type="number" min="0" value="${nuevo ? '' : extra(m, 'acg:' + g.id)}">`)}
     ${field('Academy + clases abiertas para alumno de grupo $', `<input name="acgca" type="number" min="0" value="${nuevo ? '' : extra(m, 'acgca:' + g.id)}">`)}</div>` : ''}
@@ -1026,8 +1057,7 @@ function grupoForm(g, cat) {
       const o = { nombre: v('nombre'), categoria: v('categoria'), cupo: +v('cupo') || 0, horario: v('horario'), profesor: v('profesor') };
       let gid = g.id;
       if (nuevo) { gid = uid(); db.grupos.push({ id: gid, precios: [], cuota: 0, inscripcion: 0, ...o }); } else Object.assign(g, o);
-      setTri(gid, [v('t0'), v('t1'), v('t2')]);
-      if (esAc) { setExtra('acg:' + gid, v('acg')); setExtra('acgca:' + gid, v('acgca')); }
+      if (esAc) { setTri(gid, [v('t0'), v('t1'), v('t2')]); setExtra('acg:' + gid, v('acg')); setExtra('acgca:' + gid, v('acgca')); }
       setInscCiclo(gid, v('insc'));
       toast(nuevo ? 'Creado' : 'Actualizado');
     }
@@ -1051,9 +1081,11 @@ function vAcademy() {
   const mes = thisMonth(), cats = gruposOrdenados('academy');
   let est = db.alumnos.filter(a => activo(a) && a.acad).sort(byName);
   const total = est.length;
+  if (ui.acCat && !grupo(ui.acCat)) ui.acCat = '';
+  if (ui.acCat) est = est.filter(a => a.acad === ui.acCat);
   if (ui.acQ) { const q = norm(ui.acQ); est = est.filter(a => norm(`${a.nombre} ${a.apellido} ${a.dni}`).includes(q)); }
   const cs = cuotasDelMes(mes, 'academy'), pg = cs.filter(c => c.pago), np = cs.filter(c => !c.pago);
-  return `${head('Academy · Profesorado', 'Full y Middle, especializaciones y precios para alumnos de grupo', `<button class="btn" data-act="irInscribir" data-tipo="academy">Inscribir estudiante</button><button class="btn" data-act="grupoNuevo" data-cat="academy">+ Nueva categoría</button>`)}
+  return `${head('Academy · Profesorado', `Categorías (${cats.map(g => esc(g.nombre)).join(', ') || 'ninguna'}), especializaciones y precios para alumnos de grupo`, `<button class="btn" data-act="irInscribir" data-tipo="academy">Inscribir estudiante</button><button class="btn" data-act="grupoNuevo" data-cat="academy">+ Nueva categoría</button>`)}
   <div class="kpis">
     ${kpi('Estudiantes activos', total, cats.map(g => `${g.nombre} ${integrantes(g.id).length}`).join(' · '), 'acc')}
     ${kpi('También en un grupo', est.filter(a => schoolGroups(a).length).length, 'con precio especial')}
@@ -1063,7 +1095,7 @@ function vAcademy() {
   <div class="grid2">
     <section class="card"><div class="card-h"><h3>Categorías y precios</h3></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Categoría</th><th class="r">Sólo Academy<br><span class="small muted">temprana / intermedia / normal</span></th><th class="r">Alumno de grupo</th><th class="r">Grupo + clases abiertas</th><th class="r">Inscripción</th><th></th></tr></thead><tbody>
-        ${cats.map(g => `<tr><td><strong>${esc(g.nombre)}</strong><br><span class="small muted">${integrantes(g.id).length} estudiante(s)</span></td><td class="r">${tri(mes, g.id).map(money).join('<br>')}</td><td class="r">${extra(mes, 'acg:' + g.id) ? '+' + money(extra(mes, 'acg:' + g.id)) : '<span class="muted">—</span>'}</td><td class="r">${extra(mes, 'acgca:' + g.id) ? '+' + money(extra(mes, 'acgca:' + g.id)) : '<span class="muted">—</span>'}</td><td class="r">${money(cicloActual().insc?.[g.id])}</td><td class="actions"><button class="lnk" data-act="grupoEditar" data-id="${g.id}">Editar</button><button class="lnk" data-act="grupoVer" data-id="${g.id}">Lista</button></td></tr>`).join('')}
+        ${cats.map(g => `<tr><td><strong>${esc(g.nombre)}</strong><br><span class="small muted">${integrantes(g.id).length} estudiante(s)</span></td><td class="r">${tri(mes, g.id).map(money).join('<br>')}</td><td class="r">${extra(mes, 'acg:' + g.id) ? '+' + money(extra(mes, 'acg:' + g.id)) : '<span class="muted">—</span>'}</td><td class="r">${extra(mes, 'acgca:' + g.id) ? '+' + money(extra(mes, 'acgca:' + g.id)) : '<span class="muted">—</span>'}</td><td class="r">${money(cicloActual().insc?.[g.id])}</td><td class="actions"><button class="lnk" data-act="grupoEditar" data-id="${g.id}">Editar</button><button class="lnk" data-act="grupoVer" data-id="${g.id}">Lista</button><button class="lnk del" data-act="grupoBorrar" data-id="${g.id}">Eliminar</button></td></tr>`).join('')}
       </tbody></table></div>
       <p class="small muted">Para alumnos que ya están en un grupo, el precio de Academy se suma a la cuota de su grupo.</p>
     </section>
@@ -1074,12 +1106,13 @@ function vAcademy() {
     </section>
   </div>
   <section class="card">
-    <div class="card-h"><h3>Estudiantes <span class="muted small">(${est.length})</span></h3></div>
+    <div class="card-h"><h3>Estudiantes <span class="muted small">(${est.length})</span></h3>${chipsUi('acCat', [['', 'Todas', total], ...cats.map(g => [g.id, g.nombre, integrantes(g.id).length])], 'margin:0')}</div>
     <div class="filters">${uiSearch('acQ', 'Buscar estudiante o DNI…')}</div>
     ${est.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Estudiante</th><th>Inscripto en</th><th class="r">Cuota mensual</th><th>Inscripción</th><th>Cuota ${fmtMonthShort(mes)}</th><th></th></tr></thead><tbody>
       ${est.map(a => { const p = pagoDe(a.id, mes); return `<tr><td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a>${descBadge(a)}</td><td>${etiquetasAlumno(a)}${a.especIds.length ? `<br><span class="small muted">Esp.: ${a.especIds.map(especialidad).filter(Boolean).map(e => esc(e.nombre)).join(', ')}</span>` : ''}</td><td class="r">${money(cuotaMes(a, mes))}</td><td>${inscEstado(a)}</td><td>${p ? badge('Pagó', 'ok') : badge(`Debe ${money(esperado(a, mes))}`, 'warn')}</td><td class="actions"><button class="btn sm primary" data-act="cobIr" data-id="${a.id}">Cobrar</button></td></tr>`; }).join('')}
     </tbody></table></div>` : empty('No hay estudiantes en Academy.')}
-  </section>`;
+  </section>
+  ${inactivosHtml('academy')}`;
 }
 function especForm(e) {
   const nueva = !e; e = e || { nombre: '' };
@@ -1312,6 +1345,134 @@ function vAlDia() {
   </section>`;
 }
 
+/* =====================================================================
+   CARGAR PAGOS ANTERIORES (migración del sistema anterior)
+   ===================================================================== */
+const cpKey = (mes, aid) => mes + '|' + aid;
+function alumnosCP(mes) {
+  return db.alumnos.filter(a => (ui.cpG === 'sg' ? sinGrupo(a) && a.planSG : !ui.cpG || esMiembro(a, ui.cpG))
+    && (a.fechaInscripcion || '0000').slice(0, 7) <= mes && (!a.fechaBaja || a.fechaBaja.slice(0, 7) >= mes)
+    && (cuotaMes(a, mes) > 0 || pagoDe(a.id, mes))).sort(byName);
+}
+/** Datos de una fila: fecha, medio, importe (calculado según la fecha y la categoría, o escrito a mano). */
+function filaCP(a, mes) {
+  const r = ui.cp[cpKey(mes, a.id)] || {}, fecha = r.fecha || ui.cpFecha || `${mes}-10`;
+  const tr = tramoDe(mes, fecha), calc = precioTramo(composicion(a, mes), tr.key, a.descuento).final;
+  const manual = r.importe != null && r.importe !== '' && Math.round(+r.importe) !== calc;
+  return { on: !!r.on, fecha, medio: r.medio || 'Efectivo', comp: r.comp || '', tr, calc, manual, importe: manual ? Math.round(+r.importe) : calc };
+}
+function vMigrar() {
+  const mes = ui.cpMes, hoyR = todayISO(), als = alumnosCP(mes);
+  const pagos = als.filter(a => pagoDe(a.id, mes)), pend = als.filter(a => !pagoDe(a.id, mes));
+  const sel = pend.map(a => ({ a, f: filaCP(a, mes) })).filter(x => x.f.on);
+  return `${head('Cargar pagos anteriores', 'Pasá al sistema los cobros de meses anteriores (por ejemplo, octubre y noviembre del sistema anterior)')}
+  <div class="banner info"><span>Cada pago se guarda en la <strong>caja del día en que se cobró</strong> (no en la de hoy), con el mes de cuota que elijas acá. Los que ya figuran pagados no se pueden cargar dos veces. El comprobante es opcional para lo que viene del sistema anterior.</span></div>
+  <section class="card">
+    <div class="filters">
+      ${field('Mes de la cuota', monthNav('cpMes'))}
+      ${field('Grupo / categoría', uiSelect('cpG', [...grupoOpts(), ['sg', 'Sin grupo (combos)']], 'Todos los alumnos'))}
+      ${field('Fecha de pago sugerida', `<input type="date" id="f-cpFecha" data-ch="ui" data-key="cpFecha" value="${ui.cpFecha || `${mes}-10`}" max="${hoyR}">`)}
+      <div class="vhead-actions" style="align-self:flex-end"><button class="btn sm" data-act="cpTodos">Tildar todos los pendientes</button><button class="btn sm" data-act="cpNinguno">Destildar</button></div>
+    </div>
+    <div class="kpis" style="margin:0 0 12px">
+      ${kpi(`Pagaron ${fmtMonth(mes)}`, pagos.length, money(sum(pagos, a => pagoDe(a.id, mes).monto)), 'ok')}
+      ${kpi('Pendientes', pend.length, 'los que no tildes siguen como pendientes', pend.length ? 'warn' : '')}
+      ${kpi('Para registrar ahora', sel.length, money(sum(sel, x => x.f.importe)), 'acc')}
+    </div>
+    ${als.length ? `<div class="tbl-wrap"><table class="tbl cp-t"><thead><tr><th></th><th>Alumno</th><th>Fecha real del pago</th><th>Medio</th><th class="r">Importe pagado</th><th>Comprobante (opcional)</th></tr></thead><tbody>
+      ${als.map(a => {
+        const p = pagoDe(a.id, mes);
+        if (p) return `<tr class="row-ok"><td>✓</td><td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a><br><span class="small">${etiquetasAlumno(a)}</span></td><td colspan="4">${badge(p.historico ? 'Ya figuraba pagada (pago anterior)' : 'Ya pagó', 'ok')} <span class="small">${money(p.monto)} · ${detallePago(p)}</span></td></tr>`;
+        const f = filaCP(a, mes), k = a.id;
+        return `<tr class="${f.on ? 'cp-on' : ''}"><td><input type="checkbox" data-ch="cp" data-aid="${k}" data-f="on" ${f.on ? 'checked' : ''}></td>
+          <td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a><br><span class="small">${etiquetasAlumno(a)}</span></td>
+          <td><input type="date" data-ch="cp" data-aid="${k}" data-f="fecha" value="${f.fecha}" max="${hoyR}"></td>
+          <td><select data-ch="cp" data-aid="${k}" data-f="medio">${opts(M_ALL.map(x => [x, x]), f.medio)}</select></td>
+          <td class="r"><input type="number" class="num wide" min="0" data-ch="cp" data-aid="${k}" data-f="importe" value="${f.importe}"><br><span class="small ${f.manual ? 'rec' : 'muted'}">${f.manual ? `a mano (calculado ${money(f.calc)})` : esc(f.tr.label.split(' (')[0])}</span></td>
+          <td><input data-ch="cp" data-aid="${k}" data-f="comp" value="${esc(f.comp)}" placeholder="${f.medio === 'Efectivo' ? 'Nº de comprobante' : 'Últimos 4 dígitos'}" style="width:140px"></td></tr>`;
+      }).join('')}
+    </tbody></table></div>` : empty('No hay alumnos con cuota en ese mes para el filtro elegido.')}
+    <div class="form-foot"><span class="small muted" style="margin-right:auto">Registra: <strong>${esc(recep || '—')}</strong></span><button class="btn primary" data-act="cpRegistrar" ${sel.length ? '' : 'disabled'}>Registrar ${sel.length} pago(s) · ${money(sum(sel, x => x.f.importe))}</button></div>
+  </section>`;
+}
+function registrarPagosAnteriores() {
+  if (!needRecep()) return;
+  const mes = ui.cpMes, hoyR = todayISO();
+  const filas = alumnosCP(mes).filter(a => !pagoDe(a.id, mes)).map(a => ({ a, f: filaCP(a, mes) })).filter(x => x.f.on);
+  if (!filas.length) return;
+  const malas = filas.filter(x => !x.f.fecha || x.f.fecha > hoyR || !(x.f.importe > 0));
+  if (malas.length) { toast(`Revisá fecha e importe de: ${malas.map(x => nombreAl(x.a)).join(', ')}`, 'err'); return; }
+  const dias = [...new Set(filas.map(x => x.f.fecha))].sort();
+  if (!confirm(`Se van a registrar ${filas.length} pago(s) de la cuota de ${fmtMonth(mes)} por ${money(sum(filas, x => x.f.importe))}.\nCada uno queda en la caja de su fecha (${dias.map(fmtDate).join(', ')}), no en la de hoy.\n¿Continuar?`)) return;
+  let n = 0;
+  for (const { a, f } of filas) {
+    if (pagoDe(a.id, mes)) continue;   // nunca duplicar
+    const comp = f.medio === 'Efectivo' ? { nro: f.comp, migrado: true } : { ult4: f.comp, migrado: true };
+    const txt = `Cuota ${fmtMonth(mes)} · ${f.manual ? 'importe del sistema anterior' : f.tr.label.split(' (')[0]}`;
+    const mov = registrarMov({ area: !schoolGroups(a).length && a.acad ? 'academy' : 'cuota', concepto: `Cuota ${fmtMonthShort(mes)} (carga de pagos anteriores)`, alumnoId: a.id, items: [{ tipo: 'cuota', mes, base: f.calc, tramo: f.tr.label, txt, monto: f.importe, manual: f.manual || undefined }], monto: f.importe, medio: f.medio, comp, dia: f.fecha, migracion: true });
+    db.pagos.push({ id: uid(), alumnoId: a.id, periodo: mes, monto: f.importe, base: precioTramo(composicion(a, mes), '2').final, tramo: f.manual ? 'Importe del sistema anterior' : f.tr.label, manual: f.manual || undefined, movId: mov.id, historico: false, fecha: f.fecha, medio: f.medio, migracion: true });
+    delete ui.cp[cpKey(mes, a.id)]; n++;
+  }
+  marcarAccion(`Carga de ${n} pago(s) anteriores · cuota ${fmtMonth(mes)}`);
+  save(); render(); toast(`${n} pago(s) registrados en sus cajas`);
+}
+
+/* ---------- Eliminar / desactivar / reasignar grupos y categorías ---------- */
+function grupoBorrarForm(g) {
+  if (!g) return;
+  const tipo = g.categoria === 'academy' ? 'la categoría' : 'el grupo', miembros = db.alumnos.filter(a => esMiembro(a, g.id)).sort(byName);
+  if (!miembros.length) {
+    if (!confirm(`¿Eliminar ${tipo} “${g.nombre}”? No tiene alumnos asociados.\n(Se puede deshacer con “Deshacer”.)`)) return;
+    marcarAccion(`Eliminar ${tipo} “${g.nombre}”`);
+    db.grupos = db.grupos.filter(x => x !== g); db.planes.forEach(p => { if (p.grupoId === g.id) p.grupoId = ''; });
+    save(); render(); toast('Eliminado'); return;
+  }
+  const otros = gruposOrdenados(g.categoria === 'academy' ? 'academy' : 'school').filter(x => x.id !== g.id);
+  modal(`Eliminar ${tipo} “${g.nombre}”`, `<div class="banner err-b"><span>Tiene <strong>${miembros.length} alumno(s)</strong> asociados (${miembros.filter(activo).length} activos). Para no perder información, elegí qué hacer:</span></div>
+    <label class="check"><input type="radio" name="op" value="reasignar" ${otros.length ? 'checked' : 'disabled'}><span><strong>Pasar los alumnos a otra ${g.categoria === 'academy' ? 'categoría' : 'grupo'} y eliminar ${tipo}</strong></span></label>
+    <div style="margin:4px 0 10px 28px">${otros.length ? select('destino', otros.map(x => [x.id, `${CATS[x.categoria]} · ${x.nombre}`]), otros[0].id) : '<span class="small muted">No hay otra opción para reasignar.</span>'}</div>
+    <label class="check"><input type="radio" name="op" value="desactivar" ${otros.length ? '' : 'checked'}><span><strong>Desactivar ${tipo}</strong>: deja de aparecer para inscribir y en las listas, pero los alumnos y su historial quedan igual. Se puede reactivar.</span></label>
+    <p class="small muted">Alumnos: ${miembros.map(a => esc(nombreAl(a))).join(' · ')}</p>`, {
+    submit: 'Confirmar',
+    onSubmit: v => {
+      if (v('op') === 'desactivar') { marcarAccion(`Desactivar ${tipo} “${g.nombre}”`); g.inactivo = true; toast(`“${g.nombre}” desactivado`); return; }
+      const dest = grupo(v('destino')); if (!dest) { toast('Elegí a dónde pasar los alumnos', 'err'); return false; }
+      marcarAccion(`Eliminar ${tipo} “${g.nombre}” (alumnos pasados a “${dest.nombre}”)`);
+      for (const a of miembros) {
+        const antes = [...a.grupoIds, a.acad].filter(Boolean);
+        if (a.acad === g.id) a.acad = dest.id;
+        if (a.grupoIds.includes(g.id)) a.grupoIds = [...new Set(a.grupoIds.map(id => id === g.id ? dest.id : id))];
+        registrarCambioGrupos(a, antes);
+      }
+      db.grupos = db.grupos.filter(x => x !== g); db.planes.forEach(p => { if (p.grupoId === g.id) p.grupoId = ''; });
+      toast(`Eliminado. ${miembros.length} alumno(s) pasados a “${dest.nombre}”`);
+    }
+  });
+}
+const inactivosHtml = div => { const gs = gruposOrdenados(div, true).filter(g => g.inactivo); return gs.length ? `<section class="card"><div class="card-h"><h3>Desactivados</h3></div>${gs.map(g => `<div class="hist-row"><span>${catBadge(g.categoria)} ${esc(g.nombre)} · ${db.alumnos.filter(a => esMiembro(a, g.id)).length} alumno(s)</span><span><button class="lnk" data-act="grupoReactivar" data-id="${g.id}">Reactivar</button><button class="lnk del" data-act="grupoBorrar" data-id="${g.id}">Eliminar</button></span></div>`).join('')}</section>` : ''; };
+
+/* ---------- Deshacer ---------- */
+const UNDO_KEY = 'andromeda-deshacer';
+let undoStack = (() => { try { return JSON.parse(localStorage.getItem(UNDO_KEY)) || []; } catch (e) { return []; } })();
+function persistirDeshacer() {
+  const s = undoStack.slice();
+  while (s.length) { try { localStorage.setItem(UNDO_KEY, JSON.stringify(s)); return; } catch (e) { s.shift(); } }
+  try { localStorage.removeItem(UNDO_KEY); } catch (e) { /* sin espacio */ }
+}
+function deshacerUltima() {
+  const u = undoStack[undoStack.length - 1];
+  if (!u) { toast('No hay acciones para deshacer'); return; }
+  const cuando = new Date(u.ts);
+  if (!confirm(`¿Deshacer la última acción?\n\n“${u.label}”\n${u.recep ? `Hecha por ${u.recep} · ` : ''}${fmtDate(isoDate(cuando))} ${pad(cuando.getHours())}:${pad(cuando.getMinutes())}\n\nLos datos vuelven exactamente a como estaban justo antes.`)) return;
+  let prev = null;
+  try { prev = JSON.parse(u.estado); } catch (e) { prev = null; }
+  if (!prev || !Array.isArray(prev.grupos) || !Array.isArray(prev.alumnos)) { toast('No se puede deshacer esta acción de forma segura (la copia está dañada). No se cambió nada.', 'err'); return; }
+  const registro = [...(db.deshechos || []), { ts: new Date().toISOString(), recep, accion: u.label, hecha: u.ts }];
+  undoStack.pop(); persistirDeshacer();
+  db = normalize(prev); db.deshechos = registro.slice(-200);
+  save({ sinDeshacer: true }); ui.cobInit = null; render();
+  toast(`Deshecho: ${u.label}`);
+}
 /* =====================================================================
    PRECIOS POR MES, AUMENTOS, PLANES
    ===================================================================== */
@@ -1695,8 +1856,8 @@ function vConfig() {
     <div class="filters">${field('Nombre del período', `<input value="${esc(tf.nombre || '')}" data-ch="tarifaNom" data-t="${tf.id}" placeholder="${esc(nombreTarifa(tf))}">`)}${tf.desde > '2000-01' ? field('Rige desde', `<input type="month" value="${tf.desde}" data-ch="tarifaDesde" data-t="${tf.id}">`) : ''}${TS.length > 1 ? `<button class="btn sm danger" data-act="tarifaBorrar" data-id="${tf.id}" style="align-self:flex-end">Eliminar este período</button>` : ''}</div>
     <p class="small muted">Cada cambio se guarda solo. Los pagos ya registrados conservan el importe que se cobró; esta tabla sólo afecta lo que falta cobrar en los meses que cubre este período.</p>
     <div class="tbl-wrap"><table class="tbl tarifa-t"><thead><tr><th>Concepto</th>${[0, 1, 2].map(i => `<th class="r">${TRAMO_NOM[i]}<br><span class="small muted">${tramoDias(i)}</span></th>`).join('')}<th class="r">Desde el ${T[2].hasta + 1}<br><span class="small muted">normal + ${db.config.recargo}%</span></th></tr></thead><tbody>
-      <tr class="sep"><td colspan="5">Grupos (Dance School)</td></tr>
-      ${gruposOrdenados('school').map(g => triIn(g.id, `${catBadge(g.categoria)} ${esc(g.nombre)}`)).join('')}
+      <tr class="sep"><td colspan="5">Dance School · por categoría (se aplica a todos sus grupos)</td></tr>
+      ${['elite', 'competencia', 'recreativo'].map(k => { const gs = gruposOrdenados('school').filter(g => g.categoria === k); return triIn('cat:' + k, `${catBadge(k)} <strong>${CATS[k]}</strong>`, gs.length ? `${gs.length} grupo(s): ${gs.map(g => esc(g.nombre)).join(', ')}` : 'sin grupos'); }).join('')}
       <tr class="sep"><td colspan="5">Academy (sólo Academy)</td></tr>
       ${gruposOrdenados('academy').map(g => triIn(g.id, `Academy ${esc(g.nombre)}`)).join('')}
       <tr class="sep"><td colspan="5">Sin grupo (combos semanales)</td></tr>
@@ -1818,17 +1979,23 @@ const ACT = {
   cobLimpiar: () => { ui.cobAl = null; ui.cobQ = ''; render(); setTimeout(() => $('#f-cobQ')?.focus(), 0); },
   cobIr: d => irCobrar(d.id),
   cobConfirmar: () => confirmarCobro(),
+  cobAddMes: () => {
+    const m = $('#f-cobAddMes')?.value, a = alumno(ui.cobAl); if (!m || !a) { toast('Elegí el mes', 'err'); return; }
+    if (pagoDe(a.id, m)) { const p = pagoDe(a.id, m); toast(`La cuota de ${fmtMonth(m)} ya figura pagada (${p.historico ? 'pago anterior' : fmtDate(p.fecha)})`, 'err'); return; }
+    if (!(cuotaMes(a, m) > 0)) { toast(`No hay importe de cuota para ${fmtMonth(m)}: revisá las tarifas`, 'err'); return; }
+    ui.cobExtra = [...new Set([...(ui.cobExtra || []), m])]; ui.cobSel['c|' + m] = true; render();
+  },
   planCobro: d => planCobroForm(d.aid),
   /* grupos y precios */
   grupoNuevo: d => grupoForm(null, d.cat),
   grupoEditar: d => grupoForm(grupo(d.id)),
   grupoVer: d => verGrupo(d.id),
-  grupoBorrar: d => {
-    const g = grupo(d.id); if (!g) return;
-    const n = db.alumnos.filter(a => esMiembro(a, g.id)).length;
-    if (n) { toast(`No se puede eliminar: tiene ${n} alumno(s).`, 'err'); return; }
-    if (confirm(`¿Eliminar "${g.nombre}"?`)) { db.grupos = db.grupos.filter(x => x !== g); save(); render(); }
-  },
+  grupoBorrar: d => grupoBorrarForm(grupo(d.id)),
+  grupoReactivar: d => { const g = grupo(d.id); if (!g) return; marcarAccion(`Reactivar “${g.nombre}”`); g.inactivo = false; save(); render(); toast(`“${g.nombre}” reactivado`); },
+  deshacer: () => deshacerUltima(),
+  cpTodos: () => { const mes = ui.cpMes; for (const a of alumnosCP(mes)) if (!pagoDe(a.id, mes)) ui.cp[cpKey(mes, a.id)] = { ...(ui.cp[cpKey(mes, a.id)] || {}), on: true }; render(); },
+  cpNinguno: () => { const mes = ui.cpMes; for (const k of Object.keys(ui.cp)) if (k.startsWith(mes + '|')) ui.cp[k].on = false; render(); },
+  cpRegistrar: () => registrarPagosAnteriores(),
   precios: () => { ui.tarSel = tarifaVigente().id; if ($('#dlg').open) $('#dlg').close(); location.hash = 'config'; setTimeout(() => $('#tarifas')?.scrollIntoView({ behavior: 'smooth' }), 80); },
   aumento: () => aumentoForm(),
   planNuevo: () => planForm(), planEditar: d => planForm(plan(d.id)),
@@ -1946,6 +2113,14 @@ const CH = {
   recep: el => { recep = el.value; localStorage.setItem(RECEP_KEY, recep); render(); if (recep) toast(`Atiende: ${recep}`); },
   cobItem: el => { ui.cobSel[el.dataset.key] = el.checked; render(); },
   cobInsc: el => { ui.cobInsc[el.dataset.anio] = el.value; ui.cobSel['i|' + el.dataset.anio] = true; render(); },
+  cp: el => {
+    const k = cpKey(ui.cpMes, el.dataset.aid), r = ui.cp[k] = ui.cp[k] || {}, f = el.dataset.f;
+    r[f] = el.type === 'checkbox' ? el.checked : el.value;
+    if (f === 'fecha') delete r.importe;          // al cambiar la fecha se recalcula el importe
+    if (f !== 'on') r.on = true;                  // si completa datos, queda tildado
+    render();
+  },
+  cobMonto: el => { ui.cobMonto = ui.cobMonto || {}; ui.cobMonto[el.dataset.key] = el.value; ui.cobSel[el.dataset.key] = true; render(); },
   cobInscModo: el => { const a = alumno(ui.cobAl); ui.cobInscModo[el.dataset.anio] = el.value; if (a) ui.cobInsc[el.dataset.anio] = String(inscSugerido(a, el.dataset.anio, +el.value)); ui.cobSel['i|' + el.dataset.anio] = true; render(); },
   fechaOp: el => { if (!el.value) return; fijarFechaTrabajo(el.value > todayISO() ? todayISO() : el.value); },
   config: el => { if (!el.value) return; db.config[el.dataset.key] = el.type === 'number' ? +el.value : el.value; save(); render(); toast('Guardado'); },
@@ -2008,7 +2183,7 @@ function fijarFechaTrabajo(f) {
 }
 
 /* ---------- Render ---------- */
-const VIEWS = { caja: vCaja, cobrar: vCobrar, panel: vPanel, reportes: vReportes, alumnos: vAlumnos, cuotas: vCuotas, aldia: vAlDia, grupos: vGrupos, clases: vClases, competencias: vCompetencias, muestras: vMuestras, academy: vAcademy, talleres: vTalleres, almacen: vAlmacen, config: vConfig };
+const VIEWS = { caja: vCaja, cobrar: vCobrar, migrar: vMigrar, panel: vPanel, reportes: vReportes, alumnos: vAlumnos, cuotas: vCuotas, aldia: vAlDia, grupos: vGrupos, clases: vClases, competencias: vCompetencias, muestras: vMuestras, academy: vAcademy, talleres: vTalleres, almacen: vAlmacen, config: vConfig };
 function render() {
   const r = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'caja';
   $$('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + r));
@@ -2020,22 +2195,27 @@ function render() {
   const ins = $('form[data-form=inscribir]'); if (ins) previewAlumno(ins);
   const rs = db.config.recepcionistas;
   $('#sideRecep').innerHTML = `<span>Atiende</span><select id="recepSel" data-ch="recep">${opts([['', rs.length ? '— Elegí tu nombre —' : '(cargar en Configuración)'], ...rs.map(n => [n, n])], rs.includes(recep) ? recep : '')}</select>
-    <span style="margin-top:6px">Fecha de trabajo</span><input type="date" id="fechaOpSel" data-ch="fechaOp" value="${hoy()}" max="${todayISO()}" class="${esRetro() ? 'retro' : ''}">${esRetro() ? '<button class="lnk side-hoy" data-act="fechaHoy">Volver a hoy</button>' : ''}`;
+    <span style="margin-top:6px">Fecha de trabajo</span><input type="date" id="fechaOpSel" data-ch="fechaOp" value="${hoy()}" max="${todayISO()}" class="${esRetro() ? 'retro' : ''}">${esRetro() ? '<button class="lnk side-hoy" data-act="fechaHoy">Volver a hoy</button>' : ''}
+    ${(() => { const u = undoStack[undoStack.length - 1]; return `<button class="btn-undo" data-act="deshacer" ${u ? '' : 'disabled'} title="${u ? esc('Deshacer: ' + u.label) : 'No hay acciones para deshacer'}">↶ Deshacer${u ? `<small>${esc(u.label.length > 42 ? u.label.slice(0, 40) + '…' : u.label)}</small>` : ''}</button>`; })()}`;
   const c = cajaDe(todayISO());
   $('#sideFoot').innerHTML = `Caja de hoy: <strong>${!c ? 'sin abrir' : c.cerrada ? 'cerrada' : 'abierta'}</strong><br>Efectivo: ${money(resumenCaja(todayISO()).esperado)}`;
 }
 
+/** Nombre que se muestra en “Deshacer” para cada tipo de acción. */
+const ACT_TXT = { anularMov: 'Anular un movimiento de caja', alumnoBaja: 'Dar de baja a un alumno', alumnoAlta: 'Reactivar un alumno', histToggle: 'Marcar/desmarcar una cuota anterior', histCol: 'Marcar un mes completo como pagado', inscPrev: 'Marcar una inscripción anterior', especBorrar: 'Eliminar una especialización', planBorrar: 'Eliminar un plan', planSGBorrar: 'Eliminar un combo', tallerBorrar: 'Eliminar un taller', tallerQuitar: 'Quitar a alguien de un taller', compBorrar: 'Eliminar una competencia', compQuitar: 'Quitar un participante de competencia', compViaja: 'Cambiar si viaja a la competencia', muestraBorrar: 'Eliminar una muestra', entradaBorrar: 'Quitar un vendedor de entradas', vendioTodo: 'Marcar entradas vendidas', asistQuitar: 'Quitar un asistente de una clase', horarioBorrar: 'Eliminar una clase del horario', tarifaBorrar: 'Eliminar un período de tarifas', recepQuitar: 'Quitar una persona de recepción', reabrirCaja: 'Reabrir una caja', abrirCaja: 'Abrir caja', prodBorrar: 'Eliminar un producto', claseBorrar: 'Eliminar una asistencia', borrarTodo: 'Borrar todos los datos', demo: 'Cargar datos de ejemplo' };
+const CH_TXT = { tarifaV: 'Cambiar un importe de cuota', tarifaX: 'Cambiar un adicional', tarifaNom: 'Cambiar el nombre de un período', tarifaDesde: 'Cambiar desde cuándo rige un período', cicloInsc: 'Cambiar el valor de una inscripción', cicloDesde: 'Cambiar el inicio de un ciclo', cicloAbierta: 'Habilitar/deshabilitar inscripción anticipada', tramo: 'Cambiar los días de un tramo', cfg: 'Cambiar la configuración', config: 'Cambiar la configuración', entrada: 'Cambiar entradas de una muestra', importar: 'Restaurar una copia de seguridad' };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const fn = ACT[el.dataset.act]; if (!fn) return;
+  marcarAccion(ACT_TXT[el.dataset.act] || null);
   e.preventDefault(); fn(el.dataset, el);
 });
-document.addEventListener('change', e => { const el = e.target.closest('[data-ch]'); if (el && CH[el.dataset.ch]) CH[el.dataset.ch](el); });
+document.addEventListener('change', e => { const el = e.target.closest('[data-ch]'); if (el && CH[el.dataset.ch]) { marcarAccion(CH_TXT[el.dataset.ch] || null); CH[el.dataset.ch](el); } });
 document.addEventListener('input', e => {
   const el = e.target.closest('[data-in]'); if (el && IN[el.dataset.in]) IN[el.dataset.in](el);
   const f = e.target.closest('form[data-form=inscribir]'); if (f) previewAlumno(f);
 });
-document.addEventListener('submit', e => { const f = e.target.closest('form[data-form]'); if (!f) return; e.preventDefault(); FORMS[f.dataset.form](f); });
+document.addEventListener('submit', e => { const f = e.target.closest('form[data-form]'); if (!f) return; e.preventDefault(); marcarAccion({ inscribir: 'Inscribir un alumno', asist: 'Agregar un asistente a una clase', recepAdd: 'Agregar una persona de recepción' }[f.dataset.form] || null); FORMS[f.dataset.form](f); });
 document.addEventListener('reset', e => { const f = e.target.closest('form[data-form=inscribir]'); if (f) setTimeout(() => previewAlumno(f), 0); });
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
 window.addEventListener('storage', e => { if (e.key === KEY) { db = load(); render(); } });
