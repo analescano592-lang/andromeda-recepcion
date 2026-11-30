@@ -1,0 +1,1765 @@
+'use strict';
+/* =====================================================================
+   Andrómeda Dance School · Recepción
+   Caja diaria · Cuotas (tramos por fecha) · Inscripciones · Academy
+   Clases abiertas y box (asistencia) · Talleres · Competencias · Almacén
+   Reportes. Los datos se guardan en este navegador (localStorage).
+   ===================================================================== */
+
+/* ---------- Utilidades ---------- */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtMoney = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 });
+const money = n => fmtMoney.format(Math.round(+n || 0));
+const pad = n => String(n).padStart(2, '0');
+const isoDate = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const todayISO = () => isoDate(new Date());
+const thisMonth = () => todayISO().slice(0, 7);
+const addDays = (s, n) => { const d = new Date(s + 'T00:00'); d.setDate(d.getDate() + n); return isoDate(d); };
+const fmtDate = s => s ? s.split('-').reverse().join('/') : '—';
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const DIAS = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+const fmtMonth = m => { const [y, mo] = m.split('-'); return `${MESES[+mo - 1]} ${y}`; };
+const fmtMonthShort = m => { const [y, mo] = m.split('-'); return `${MESES[+mo - 1].slice(0, 3)} ${y.slice(2)}`; };
+const addMonth = (m, n) => { let [y, mo] = m.split('-').map(Number); mo += n; while (mo > 12) { mo -= 12; y++; } while (mo < 1) { mo += 12; y--; } return `${y}-${pad(mo)}`; };
+const monthsBetween = (a, b) => { const r = []; for (let m = a; m <= b && r.length < 240; m = addMonth(m, 1)) r.push(m); return r; };
+const uid = () => Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-4);
+const sum = (arr, f) => arr.reduce((t, x) => t + (+f(x) || 0), 0);
+const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+const pctTxt = n => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(+(+n).toFixed(2))}%`;
+const diaSemana = f => new Date(f + 'T00:00').getDay();
+const lunesDe = f => addDays(f, -((diaSemana(f) + 6) % 7));
+function edad(f) {
+  if (!f) return '';
+  const n = new Date(f + 'T00:00'), h = new Date();
+  let e = h.getFullYear() - n.getFullYear();
+  if (h < new Date(h.getFullYear(), n.getMonth(), n.getDate())) e--;
+  return e;
+}
+
+const CATS = { elite: 'Elite', competencia: 'Competencia', recreativo: 'Recreativo', academy: 'Academy' };
+const CAT_ORDER = { elite: 0, competencia: 1, recreativo: 2, academy: 3 };
+const TIPOS_H = { ca: 'Clase abierta', box: 'Box de entrenamiento' };
+const AREAS = { cuota: 'Cuotas', inscripcion: 'Inscripciones', academy: 'Academy', clase: 'Clases sueltas', taller: 'Talleres y workshops', competencia: 'Competencias', almacen: 'Almacén', muestra: 'Muestras', egreso: 'Egreso / retiro' };
+const AREA_COL = { cuota: '#84166c', inscripcion: '#b0458f', academy: '#5b2fb0', clase: '#e0832a', taller: '#f0a85a', competencia: '#2a7de0', almacen: '#2f9e5b', muestra: '#8a8fa8', egreso: '#c0392b' };
+const MEDIO_COL = { 'Efectivo': '#2f9e5b', 'Mercado Pago': '#009ee3', 'Transferencia': '#84166c' };
+const M_BASIC = ['Efectivo', 'Mercado Pago'];
+const M_ALL = ['Efectivo', 'Transferencia', 'Mercado Pago'];
+const DENOM = [20000, 10000, 2000, 1000, 500, 200, 100, 50];
+
+/* ---------- Datos ---------- */
+const KEY = 'andromeda-admin-v1';
+const RECEP_KEY = 'andromeda-recep';
+const defTramos = () => [{ hasta: 5, pct: -10 }, { hasta: 10, pct: -5 }, { hasta: 15, pct: 0 }];
+const academySeed = () => [
+  { id: uid(), nombre: 'Full', categoria: 'academy', cuota: 0, precioGrupo: 0, precioGrupoCA: 0, inscripcion: 0, cupo: 0, horario: '', profesor: '', precios: [] },
+  { id: uid(), nombre: 'Middle', categoria: 'academy', cuota: 0, precioGrupo: 0, precioGrupoCA: 0, inscripcion: 0, cupo: 0, horario: '', profesor: '', precios: [] },
+];
+const planesSGSeed = () => [1, 2, 3].map(n => ({ id: uid(), nombre: `${n} clase${n > 1 ? 's' : ''} por semana`, veces: n, precio: 0 }));
+function emptyDb() {
+  return {
+    version: 4,
+    config: {
+      inicioControl: thisMonth(), ultimoBackup: '', recepcionistas: [], proxRecibo: 1,
+      tramos: defTramos(), recargo: 20,
+      combos: { ca: 0, box: 0, boxca: 0 }, claseSuelta: 0, inscSinGrupo: 0, minClase: 5, maxClase: 30,
+    },
+    grupos: [
+      { id: uid(), nombre: 'Elite 1', categoria: 'elite', cuota: 0, inscripcion: 0, cupo: 12, horario: '', profesor: '', precios: [] },
+      { id: uid(), nombre: 'Competencia 1', categoria: 'competencia', cuota: 0, inscripcion: 0, cupo: 15, horario: '', profesor: '', precios: [] },
+      { id: uid(), nombre: 'Recreativo 1', categoria: 'recreativo', cuota: 0, inscripcion: 0, cupo: 20, horario: '', profesor: '', precios: [] },
+      ...academySeed(),
+    ],
+    planesSG: planesSGSeed(), especializaciones: [], alumnos: [], pagos: [], movs: [], cajas: [], planes: [], cambios: [],
+    horarios: [], asist: [], talleres: [], tallerIns: [], competencias: [], compPart: [], productos: [], muestras: [], entradas: [],
+  };
+}
+function normalize(d) {
+  const s = emptyDb();
+  for (const k of Object.keys(s)) if (d[k] == null) d[k] = s[k];
+  d.config = { ...s.config, ...d.config };
+  d.config.combos = { ...s.config.combos, ...d.config.combos };
+  if (!Array.isArray(d.config.tramos) || !d.config.tramos.length) d.config.tramos = defTramos();
+  delete d.config.venc;
+  d.grupos.forEach(g => { g.precios = g.precios || []; g.inscripcion = +g.inscripcion || 0; if (g.categoria === 'academy') { g.precioGrupo = +g.precioGrupo || 0; g.precioGrupoCA = +g.precioGrupoCA || 0; } });
+  if (!d.grupos.some(g => g.categoria === 'academy')) d.grupos.push(...academySeed());
+  const esAc = id => d.grupos.find(g => g.id === id)?.categoria === 'academy';
+  d.alumnos.forEach(a => {
+    a.grupoIds = a.grupoIds || [];
+    if (a.acad == null) a.acad = a.grupoIds.find(esAc) || '';
+    a.grupoIds = a.grupoIds.filter(id => !esAc(id));
+    a.especIds = a.especIds || []; a.ca = !!a.ca; a.box = !!a.box; a.planSG = a.planSG || '';
+    a.descuento = +a.descuento || 0; a.descMotivo = a.descMotivo || '';
+    if (!a.insc) { const m = a.matricula || {}; a.insc = { total: +m.monto || 0, pagos: 1, previo: m.pagada ? (+m.monto || 0) : 0 }; }
+    delete a.matricula;
+  });
+  // cuotas: de "por grupo" a "una cuota mensual por alumno"
+  if (d.pagos.some(p => p.grupoId)) {
+    const map = new Map();
+    for (const p of d.pagos) {
+      const k = p.alumnoId + '|' + p.periodo, q = map.get(k);
+      if (q) { q.monto += +p.monto || 0; q.base = (+q.base || 0) + (+p.base || +p.monto || 0); }
+      else { const n = { ...p, monto: +p.monto || 0, base: +p.base || +p.monto || 0 }; delete n.grupoId; map.set(k, n); }
+    }
+    d.pagos = [...map.values()];
+  }
+  d.pagos.forEach(p => { if (p.historico == null) p.historico = !p.movId; });
+  d.entradas.forEach(e => { if (e.rendidoPrevio == null) { e.rendidoPrevio = +e.rendido || 0; delete e.rendido; } });
+  d.version = 4;
+  return d;
+}
+function load() {
+  try { const d = JSON.parse(localStorage.getItem(KEY)); if (d && Array.isArray(d.grupos)) return normalize(d); } catch (e) { /* datos dañados */ }
+  return emptyDb();
+}
+let db = load();
+let recep = localStorage.getItem(RECEP_KEY) || '';
+let _ix = null;
+function save() {
+  _ix = null;
+  try { localStorage.setItem(KEY, JSON.stringify(db)); }
+  catch (e) { toast('No se pudo guardar: ' + e.message, 'err'); }
+}
+
+/* ---------- Consultas ---------- */
+const grupo = id => db.grupos.find(g => g.id === id);
+const alumno = id => db.alumnos.find(a => a.id === id);
+const especialidad = id => db.especializaciones.find(e => e.id === id);
+const planSG = id => db.planesSG.find(p => p.id === id);
+const plan = id => db.planes.find(p => p.id === id);
+const taller = id => db.talleres.find(t => t.id === id);
+const horario = id => db.horarios.find(h => h.id === id);
+const competencia = id => db.competencias.find(c => c.id === id);
+const muestra = id => db.muestras.find(m => m.id === id);
+const movById = id => db.movs.find(m => m.id === id);
+const activo = a => !a.fechaBaja;
+const nombreAl = a => a ? `${a.apellido}, ${a.nombre}` : '—';
+const nombreCompleto = a => a ? `${a.nombre} ${a.apellido}` : '';
+const byName = (a, b) => nombreAl(a).localeCompare(nombreAl(b), 'es');
+const gruposOrdenados = div => db.grupos.filter(g => !div || (div === 'academy') === (g.categoria === 'academy')).sort((a, b) => CAT_ORDER[a.categoria] - CAT_ORDER[b.categoria] || a.nombre.localeCompare(b.nombre, 'es'));
+const schoolGroups = a => a.grupoIds.map(grupo).filter(g => g && g.categoria !== 'academy');
+const acadDe = a => a.acad ? grupo(a.acad) : null;
+const esMiembro = (a, gid) => a.grupoIds.includes(gid) || a.acad === gid;
+const integrantes = gid => db.alumnos.filter(a => activo(a) && esMiembro(a, gid)).sort(byName);
+const sinGrupo = a => !schoolGroups(a).length && !a.acad;
+const enMes = (a, mes) => (a.fechaInscripcion || '0000').slice(0, 7) <= mes && (!a.fechaBaja || a.fechaBaja.slice(0, 7) > mes);
+const pagoDe = (aid, mes) => db.pagos.find(p => p.alumnoId === aid && p.periodo === mes);
+const buscarAlumno = txt => { const q = norm(txt); return db.alumnos.find(a => norm(nombreCompleto(a)) === q || norm(`${a.apellido} ${a.nombre}`) === q || norm(nombreAl(a)) === q); };
+function etiquetasAlumno(a) {
+  const t = schoolGroups(a).map(g => `<span class="tag">${esc(g.nombre)}</span>`);
+  const ac = acadDe(a); if (ac) t.push(`<span class="tag tag-ac">Academy ${esc(ac.nombre)}</span>`);
+  if (a.ca && !sinGrupo(a)) t.push('<span class="tag tag-or">+ Clases abiertas</span>');
+  if (a.box && !sinGrupo(a)) t.push('<span class="tag tag-or">+ Box</span>');
+  const p = planSG(a.planSG); if (p && sinGrupo(a)) t.push(`<span class="tag tag-or">${esc(p.nombre)}</span>`);
+  return t.join(' ') || '<span class="muted">—</span>';
+}
+
+function ix() {
+  if (_ix) return _ix;
+  const insc = {}, inscPagos = {}, tallerI = {}, muestraI = {}, comp = {};
+  for (const m of db.movs) {
+    if (m.anulado) continue;
+    for (const it of m.items || []) {
+      if (it.tipo === 'inscripcion') { insc[m.alumnoId] = (insc[m.alumnoId] || 0) + it.monto; (inscPagos[m.alumnoId] = inscPagos[m.alumnoId] || []).push({ fecha: m.dia, monto: it.monto, medio: m.medio }); }
+      if (it.tipo === 'taller') tallerI[it.insId] = (tallerI[it.insId] || 0) + it.monto;
+      if (it.tipo === 'muestra') muestraI[it.entradaId] = (muestraI[it.entradaId] || 0) + it.monto;
+      if (it.tipo === 'comp') comp[it.partId + '|' + it.c] = (comp[it.partId + '|' + it.c] || 0) + it.monto;
+    }
+  }
+  return (_ix = { insc, inscPagos, taller: tallerI, muestra: muestraI, comp });
+}
+
+/* ---------- Precio de la cuota mensual ---------- */
+function cuotaDe(g, m) {
+  const ps = g.precios || [];
+  const solo = ps.find(p => p.soloMes && p.mes === m);
+  if (solo) return +solo.monto || 0;
+  let v = +g.cuota || 0, best = '';
+  for (const p of ps) if (!p.soloMes && p.mes <= m && p.mes >= best) { v = +p.monto || 0; best = p.mes; }
+  return v;
+}
+const sinCobro = (g, m) => (g.precios || []).some(p => p.soloMes && p.mes === m && !(+p.monto));
+const extrasAcademy = a => sum((a.especIds || []).map(especialidad).filter(Boolean), e => e.precio);
+/** Qué incluye la cuota mensual de un alumno y cuánto vale (precio normal, sin tramo). */
+function composicion(a, m) {
+  const L = [], gs = schoolGroups(a), ac = acadDe(a), conGrupo = gs.length > 0, C = db.config.combos;
+  for (const g of gs) L.push({ txt: `Grupo ${g.nombre}`, monto: cuotaDe(g, m) });
+  let caIncl = false;
+  if (ac) {
+    if (conGrupo) {
+      if (a.ca && +ac.precioGrupoCA) { L.push({ txt: `Academy ${ac.nombre} + clases abiertas (precio alumno de grupo)`, monto: +ac.precioGrupoCA }); caIncl = true; }
+      else L.push({ txt: `Academy ${ac.nombre} (precio alumno de grupo)`, monto: +ac.precioGrupo || cuotaDe(ac, m) });
+    } else L.push({ txt: `Academy ${ac.nombre}`, monto: cuotaDe(ac, m) });
+    const ex = extrasAcademy(a); if (ex) L.push({ txt: `Especializaciones (${a.especIds.map(especialidad).filter(Boolean).map(e => e.nombre).join(', ')})`, monto: ex });
+  }
+  if (conGrupo) {
+    const ca = a.ca && !caIncl, bx = a.box;
+    if (ca && bx) L.push({ txt: 'Box de entrenamiento + clases abiertas', monto: +C.boxca });
+    else if (bx) L.push({ txt: 'Box de entrenamiento', monto: +C.box });
+    else if (ca) L.push({ txt: 'Clases abiertas', monto: +C.ca });
+  }
+  const p = planSG(a.planSG); if (!conGrupo && !ac && p) L.push({ txt: p.nombre, monto: +p.precio });
+  return { L, total: sum(L, x => x.monto) };
+}
+const cuotaMes = (a, m) => composicion(a, m).total;
+const tramosOrd = () => [...db.config.tramos].sort((x, y) => x.hasta - y.hasta);
+const tramoNombre = i => { const T = tramosOrd(); return `Del ${i ? T[i - 1].hasta + 1 : 1} al ${T[i].hasta}`; };
+const recNombre = () => `Desde el ${tramosOrd().slice(-1)[0].hasta + 1}`;
+function tramoOpciones() {
+  const T = tramosOrd();
+  return [...T.map((t, i) => ({ key: String(i), pct: +t.pct, label: `${tramoNombre(i)}${+t.pct ? ` (${pctTxt(t.pct)})` : ' (cuota normal)'}` })), { key: 'rec', pct: +db.config.recargo, label: `${recNombre()} (recargo +${db.config.recargo}%)` }];
+}
+/** Tramo de precio según la fecha de pago respecto del mes de la cuota. */
+function tramoDe(mes, fecha = todayISO()) {
+  const O = tramoOpciones(), fm = fecha.slice(0, 7);
+  if (fm < mes) return { ...O[0], label: `Pago adelantado · ${O[0].label}` };
+  if (fm > mes) return { ...O[O.length - 1], label: `Fuera de término · recargo +${db.config.recargo}%` };
+  const d = +fecha.slice(8, 10), T = tramosOrd();
+  for (let i = 0; i < T.length; i++) if (d <= T[i].hasta) return O[i];
+  return O[O.length - 1];
+}
+const aplicar = (base, pct, desc = 0) => Math.round(base * (1 + (+pct || 0) / 100) * (1 - (+desc || 0) / 100));
+const esperado = (a, m, fecha = todayISO()) => aplicar(cuotaMes(a, m), tramoDe(m, fecha).pct, a.descuento);
+const normalDe = a => aplicar(1, 0, a.descuento);
+
+/* ---------- Inscripción ---------- */
+function inscInfo(a) {
+  const total = +a.insc?.total || 0, pagos = ix().inscPagos[a.id] || [];
+  const pagado = (+a.insc?.previo || 0) + sum(pagos, p => p.monto), saldo = Math.max(0, total - pagado);
+  const primera = pagos.length ? pagos.map(p => p.fecha).sort()[0] : (+a.insc?.previo ? (a.insc.previoFecha || a.fechaInscripcion || '') : '');
+  const vence = +a.insc?.pagos === 2 && pagado > 0 && saldo > 0 && primera ? addMonth(primera.slice(0, 7), 1) : null;
+  return { total, pagos, pagado, saldo, primera, vence };
+}
+const inscSaldo = a => inscInfo(a).saldo;
+function inscSugerido(a) {
+  const { total, pagado } = inscInfo(a);
+  if (+a.insc.pagos === 2 && pagado < total / 2 - 1) return Math.round(total / 2 - pagado);
+  return Math.max(0, total - pagado);
+}
+function inscEstado(a) {
+  const i = inscInfo(a); if (!i.total) return badge('—');
+  if (i.saldo === 0) return badge('Pagada', 'ok');
+  if (i.vence) return thisMonth() > i.vence ? badge(`2do pago atrasado · ${money(i.saldo)}`, 'err') : badge(`1er pago ${fmtDate(i.primera)} · 2do en ${MESES[+i.vence.slice(5) - 1]}`, 'warn');
+  if (i.pagado) return badge(`Pagó ${money(i.pagado)} · falta ${money(i.saldo)}`, 'warn');
+  return badge(`Debe ${money(i.total)}${+a.insc.pagos === 2 ? ' (2 pagos)' : ''}`, 'err');
+}
+
+/* ---------- Cuotas ---------- */
+function cuotasDelMes(mes, tipo = '') {
+  const out = [];
+  for (const a of db.alumnos) {
+    if (tipo === 'school' && !schoolGroups(a).length) continue;
+    if (tipo === 'academy' && !a.acad) continue;
+    if (tipo === 'sg' && !(sinGrupo(a) && a.planSG)) continue;
+    const pago = pagoDe(a.id, mes), base = cuotaMes(a, mes);
+    if (pago || (enMes(a, mes) && base > 0)) out.push({ a, pago, monto: pago ? pago.monto : esperado(a, mes) });
+  }
+  return out;
+}
+function deudaAlumno(a) {
+  if (!activo(a)) return [];
+  const ins = (a.fechaInscripcion || thisMonth()).slice(0, 7);
+  const desde = ins > db.config.inicioControl ? ins : db.config.inicioControl;
+  return monthsBetween(desde, thisMonth()).filter(m => cuotaMes(a, m) > 0 && !pagoDe(a.id, m)).map(m => ({ mes: m, monto: esperado(a, m) }));
+}
+function detallePago(p) {
+  if (p.historico) return 'Pago anterior (cargado en “Ponerse al día”)';
+  const m = movById(p.movId);
+  return [fmtDate(p.fecha), p.medio, m && compTxt(m), p.tramo, +p.desc ? `desc. ${pctTxt(-p.desc)}` : '', p.paqueteId ? (plan(p.planId)?.nombre || 'Plan') : '', m?.recep ? `atendió ${m.recep}` : ''].filter(Boolean).map(esc).join(' · ');
+}
+
+/* ---------- Caja ---------- */
+const cajaDe = dia => db.cajas.find(c => c.dia === dia);
+const movsDia = dia => db.movs.filter(m => m.dia === dia);
+function resumenCaja(dia) {
+  const c = cajaDe(dia), ms = movsDia(dia).filter(m => !m.anulado);
+  const ef = ms.filter(m => m.medio === 'Efectivo');
+  const ingresosEf = sum(ef.filter(m => m.monto > 0), m => m.monto), egresos = -sum(ef.filter(m => m.monto < 0), m => m.monto);
+  const inicial = c ? +c.inicial || 0 : 0;
+  return { c, ms, inicial, ingresosEf, egresos, esperado: inicial + ingresosEf - egresos, mp: sum(ms.filter(m => m.medio === 'Mercado Pago'), m => m.monto), tr: sum(ms.filter(m => m.medio === 'Transferencia'), m => m.monto), total: sum(ms.filter(m => m.monto > 0), m => m.monto) };
+}
+const compTxt = m => m.medio === 'Efectivo' ? (m.comp?.nro ? `Comp. Nº ${m.comp.nro}` : '') : (m.comp?.ult4 ? `WhatsApp ✓ · ···${m.comp.ult4}` : '');
+function needRecep() {
+  if (!db.config.recepcionistas.length) { toast('Primero cargá los nombres de recepción en Configuración', 'err'); location.hash = 'config'; return false; }
+  if (!recep || !db.config.recepcionistas.includes(recep)) { toast('Elegí quién está atendiendo (arriba a la izquierda)', 'err'); $('#recepSel')?.focus(); return false; }
+  return true;
+}
+function withCaja(fn) {
+  if (!needRecep()) return;
+  const d = todayISO(), c = cajaDe(d);
+  if (c && !c.cerrada) return fn();
+  if (c && c.cerrada) { if (!confirm('La caja de hoy ya está cerrada. ¿Reabrirla para registrar este movimiento?')) return; c.cerrada = false; c.reabierta = (c.reabierta || 0) + 1; save(); render(); return fn(); }
+  abrirCajaForm(fn);
+}
+function abrirCajaForm(next) {
+  if (!needRecep()) return;
+  const ult = [...db.cajas].filter(c => c.cerrada).sort((a, b) => b.dia.localeCompare(a.dia))[0];
+  modal('Abrir la caja de hoy', `<p style="margin-top:0">Contá el efectivo con el que empieza la caja hoy, ${fmtDate(todayISO())}.</p>
+    <div class="fgrid">${field('Efectivo inicial en caja ($)', `<input name="inicial" type="number" min="0" required value="${ult ? ult.contado : ''}" class="big">`, 'span2')}</div>
+    ${ult ? `<p class="small muted">Sugerido: lo contado al cerrar el ${fmtDate(ult.dia)}.</p>` : ''}<p class="small muted">Abre: <strong>${esc(recep)}</strong></p>`, {
+    submit: 'Abrir caja', after: next,
+    onSubmit: v => { db.cajas.push({ dia: todayISO(), inicial: +v('inicial') || 0, abre: recep, abreTs: new Date().toISOString(), cerrada: false }); toast('Caja abierta'); }
+  });
+}
+function registrarMov({ area, concepto, alumnoId = null, persona = '', items = [], monto, medio, comp = {} }) {
+  const now = new Date();
+  const m = { id: uid(), ts: now.toISOString(), dia: todayISO(), hora: `${pad(now.getHours())}:${pad(now.getMinutes())}`, area, concepto, alumnoId, persona: persona || nombreCompleto(alumno(alumnoId)), items, monto: Math.round(monto), medio, comp, recep, anulado: null };
+  db.movs.push(m);
+  return m;
+}
+function cobroModal({ titulo = 'Cobrar', area, concepto, persona = '', alumnoId = null, items, total, medios = M_BASIC, editable = false, apply, after }) {
+  withCaja(() => {
+    modal(titulo, `
+      <p style="margin-top:0"><strong>${esc(persona || nombreCompleto(alumno(alumnoId)) || '')}</strong> <span class="muted">· ${esc(AREAS[area])}</span></p>
+      <div class="cobro-items">${items.map(i => `<div class="ci"><span>${esc(i.txt)}</span><strong>${money(i.monto)}</strong></div>`).join('')}</div>
+      <div class="cobro-total"><span>Total a cobrar</span>${editable ? `<input name="total" type="number" min="1" required value="${Math.round(total)}" class="big">` : `<strong>${money(total)}</strong>`}</div>
+      <div class="field"><span>Medio de pago</span><div class="seg">${medios.map((m, i) => `<label><input type="radio" name="medio" value="${m}" ${i === 0 ? 'checked' : ''}><span>${m}</span></label>`).join('')}</div></div>
+      <div class="comp comp-ef"><div class="fgrid">${field('Nº del comprobante entregado', `<input name="nro" value="${db.config.proxRecibo || 1}">`)}<label class="field chk"><input type="checkbox" name="imprimir"> Imprimir comprobante</label></div></div>
+      <div class="comp comp-dig"><div class="fgrid"><label class="field chk spanall"><input type="checkbox" name="wa"> Recibí el comprobante por WhatsApp</label>${field('Últimos 4 dígitos de la transacción', `<input name="ult4" maxlength="4" inputmode="numeric" placeholder="1234" autocomplete="off">`)}</div></div>
+      <p class="small muted">Atiende: <strong>${esc(recep)}</strong></p>`, {
+      submit: 'Confirmar cobro', after,
+      onInput: f => { const ef = f.elements.medio.value === 'Efectivo'; $('.comp-ef', f).hidden = !ef; $('.comp-dig', f).hidden = ef; },
+      onSubmit: (v, fd) => {
+        const medio = v('medio'), comp = {};
+        if (medio === 'Efectivo') { comp.nro = v('nro'); if (!comp.nro) { toast('Anotá el número del comprobante entregado', 'err'); return false; } }
+        else {
+          if (!fd.get('wa')) { toast('Confirmá que recibiste el comprobante por WhatsApp', 'err'); return false; }
+          if (!/^\d{4}$/.test(v('ult4'))) { toast('Ingresá los últimos 4 dígitos de la transacción', 'err'); return false; }
+          comp.wa = true; comp.ult4 = v('ult4');
+        }
+        const t = editable ? Math.round(+v('total') || 0) : Math.round(total);
+        if (t <= 0) { toast('El monto tiene que ser mayor a 0', 'err'); return false; }
+        if (editable && items.length === 1) items[0].monto = t;
+        const mov = registrarMov({ area, concepto, alumnoId, persona, items, monto: t, medio, comp });
+        if (medio === 'Efectivo' && /^\d+$/.test(comp.nro)) db.config.proxRecibo = Math.max(+db.config.proxRecibo || 1, +comp.nro + 1);
+        if (apply) apply(mov, t);
+        toast(`Cobrado ${money(t)} · ${medio}`);
+        if (fd.get('imprimir')) setTimeout(() => imprimirRecibo(mov), 60);
+      }
+    });
+  });
+}
+const PRINT_CSS = 'body{font:13px system-ui,sans-serif;padding:20px;color:#222}h2{margin:0 0 4px;color:#84166c}table{width:100%;border-collapse:collapse;margin-top:12px}th,td{border:1px solid #aaa;padding:6px;text-align:left}th{background:#f6e6f1}.m{color:#666;font-size:12px}';
+function ventana(titulo, html) {
+  const w = window.open('', '_blank', 'width=820,height=900');
+  if (!w) { toast('No se pudo abrir la ventana de impresión', 'err'); return; }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(titulo)}</title><style>${PRINT_CSS}</style></head><body>${html}<script>window.onload=function(){window.print()}<\/script></body></html>`);
+  w.document.close();
+}
+function imprimirRecibo(m) {
+  const its = m.items && m.items.length ? m.items : [{ txt: m.concepto, monto: m.monto }];
+  ventana('Comprobante', `<div style="max-width:360px;margin:auto"><h2>Andrómeda Dance School</h2><div class="m">Comprobante de pago${m.comp?.nro ? ' Nº ' + esc(m.comp.nro) : ''}<br>${fmtDate(m.dia)} ${m.hora}</div>
+    <p>Recibí de: <strong>${esc(m.persona || '—')}</strong></p>
+    <table>${its.map(i => `<tr><td>${esc(i.txt)}</td><td style="text-align:right">${money(i.monto)}</td></tr>`).join('')}<tr><th>Total</th><th style="text-align:right">${money(m.monto)}</th></tr></table>
+    <p>Medio de pago: ${esc(m.medio)}<br>Atendió: ${esc(m.recep)}</p></div>`);
+}
+function imprimirLista(titulo, sub, cols, rows, vacias = 0) {
+  ventana(titulo, `<h2>${esc(titulo)}</h2><div class="m">${esc(sub)}</div><table><thead><tr>${cols.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}${Array.from({ length: vacias }, () => `<tr>${cols.map(() => '<td>&nbsp;</td>').join('')}</tr>`).join('')}</tbody></table>`);
+}
+
+/* ---------- Estado de la interfaz ---------- */
+const ui = {
+  cajaDia: todayISO(),
+  cobQ: '', cobAl: null, cobInit: null, cobSel: {}, cobDesc: '0', cobTramo: 'auto', cobInsc: '0',
+  mes: thisMonth(), cTipo: '', cGrupo: '', cEstado: '', cQ: '',
+  adG: '', adDesde: addMonth(thisMonth(), -5),
+  grupoCat: '', aQ: '', aGrupo: '', aEstado: 'activos', insTipo: 'grupo', acQ: '',
+  clTab: 'asist', asFecha: todayISO(),
+  tSel: null, compSel: null, cart: [],
+  mSel: null, mFiltro: '', mGrupo: '', mQ: '',
+  rPreset: 'mes', rDesde: thisMonth() + '-01', rHasta: todayISO(),
+};
+
+/* ---------- Componentes ---------- */
+const head = (t, sub = '', actions = '') => `<header class="vhead"><div><h1>${t}</h1>${sub ? `<p class="muted">${sub}</p>` : ''}</div><div class="vhead-actions">${actions}</div></header>`;
+const kpi = (l, v, s = '', cls = '') => `<div class="kpi ${cls}"><span class="kpi-l">${l}</span><strong class="kpi-v">${v}</strong>${s ? `<span class="kpi-s">${s}</span>` : ''}</div>`;
+const badge = (t, c = '') => `<span class="badge ${c}">${t}</span>`;
+const catBadge = k => `<span class="cat cat-${k}">${CATS[k] || k}</span>`;
+const empty = t => `<div class="empty">${t}</div>`;
+const field = (l, input, cls = '') => `<label class="field ${cls}"><span>${l}</span>${input}</label>`;
+const opts = (list, val) => list.map(([v, l]) => `<option value="${esc(v)}" ${String(v) === String(val) ? 'selected' : ''}>${esc(l)}</option>`).join('');
+const select = (name, list, val, attrs = '') => `<select name="${name}" ${attrs}>${opts(list, val)}</select>`;
+const uiSelect = (key, list, ph) => `<select id="f-${key}" data-ch="ui" data-key="${key}">${opts(ph == null ? list : [['', ph], ...list], ui[key])}</select>`;
+const uiSearch = (key, ph) => `<input type="search" id="f-${key}" data-in="ui" data-key="${key}" value="${esc(ui[key])}" placeholder="${ph}" autocomplete="off">`;
+const grupoOpts = div => gruposOrdenados(div).map(g => [g.id, `${CATS[g.categoria]} · ${g.nombre}`]);
+const monthNav = key => `<div class="monthnav"><button class="btn sm" data-act="mes" data-key="${key}" data-n="-1" title="Mes anterior">‹</button><input type="month" id="f-${key}" data-ch="ui" data-key="${key}" value="${ui[key]}"><button class="btn sm" data-act="mes" data-key="${key}" data-n="1" title="Mes siguiente">›</button></div>`;
+const chipsUi = (key, list, style = '') => `<div class="chips" style="${style}">${list.map(([v, l, n]) => `<button class="chip ${ui[key] === v ? 'on' : ''}" data-act="setui" data-key="${key}" data-val="${v}">${l}${n != null ? ` <span>${n}</span>` : ''}</button>`).join('')}</div>`;
+const medioBadge = m => badge(m, m === 'Efectivo' ? 'ok' : m === 'Mercado Pago' ? 'mp' : 'brand');
+const descBadge = a => +a.descuento ? ` <span class="tag" title="${esc(a.descMotivo || 'Descuento fijo')}">−${a.descuento}%</span>` : '';
+function barra(n, cupo) {
+  const p = cupo ? Math.min(100, Math.round(n / cupo * 100)) : 0;
+  const cls = cupo && n >= cupo ? 'full' : p >= 80 ? 'mid' : '';
+  return `<div class="bar-wrap"><div class="bar"><div class="bar-fill ${cls}" style="width:${cupo ? p : 100}%;${cupo ? '' : 'opacity:.25'}"></div></div><span class="small">${n}/${cupo || '∞'}</span></div>`;
+}
+function deudaBadge(a) {
+  const d = deudaAlumno(a), i = inscInfo(a), s = i.vence && thisMonth() < i.vence ? 0 : i.saldo;
+  if (!d.length && !s) return badge('Al día', 'ok');
+  return badge(`Debe ${money(sum(d, x => x.monto) + s)}`, 'err');
+}
+function pie(data) {
+  const ds = data.filter(d => d.v > 0), tot = sum(ds, d => d.v);
+  if (!tot) return empty('Sin datos en este período.');
+  let a = -Math.PI / 2; const R = 70, c = 80;
+  const paths = ds.map(d => {
+    const ang = d.v / tot * 2 * Math.PI;
+    if (ang > 2 * Math.PI - 1e-6) return `<circle cx="${c}" cy="${c}" r="${R}" fill="${d.c}"/>`;
+    const x1 = c + R * Math.cos(a), y1 = c + R * Math.sin(a); a += ang;
+    const x2 = c + R * Math.cos(a), y2 = c + R * Math.sin(a);
+    return `<path d="M${c},${c} L${x1.toFixed(2)},${y1.toFixed(2)} A${R},${R} 0 ${ang > Math.PI ? 1 : 0} 1 ${x2.toFixed(2)},${y2.toFixed(2)} Z" fill="${d.c}" stroke="#fff" stroke-width="1.5"><title>${esc(d.l)}: ${money(d.v)}</title></path>`;
+  }).join('');
+  return `<div class="pie"><svg viewBox="0 0 160 160" width="160" height="160" role="img">${paths}</svg><div class="legend">${ds.map(d => `<div><i style="background:${d.c}"></i><span>${esc(d.l)}</span><strong>${money(d.v)}</strong><span class="muted">${Math.round(d.v / tot * 100)}%</span></div>`).join('')}</div></div>`;
+}
+function bars(data, fmt = money) {
+  const ds = data.filter(d => d.v > 0); if (!ds.length) return empty('Sin datos en este período.');
+  const max = Math.max(...ds.map(d => d.v));
+  return `<div class="hbars">${ds.map(d => `<div class="hbar"><span>${esc(d.l)}</span><div class="hbar-t"><div style="width:${Math.max(2, d.v / max * 100)}%;background:${d.c || 'var(--brand)'}"></div></div><strong>${fmt(d.v)}</strong></div>`).join('')}</div>`;
+}
+function cols(data) {
+  const max = Math.max(1, ...data.map(d => d.v));
+  return `<div class="vcols">${data.map(d => `<div class="vcol" title="${esc(d.l)}: ${money(d.v)}"><div class="vcol-b" style="height:${d.v / max * 100}%"></div><span>${esc(d.s)}</span></div>`).join('')}</div>`;
+}
+
+/* ---------- Modal y avisos ---------- */
+function modal(title, body, o = {}) {
+  const dlg = $('#dlg');
+  dlg.className = o.wide ? 'wide' : '';
+  dlg.innerHTML = `<form class="modal" novalidate>
+    <header><h3>${esc(title)}</h3><button type="button" class="icon" data-close title="Cerrar">✕</button></header>
+    <div class="modal-body">${body}</div>
+    ${o.onSubmit ? `<footer><button type="button" class="btn ghost" data-close>${o.cancel || 'Cancelar'}</button><button type="submit" class="btn primary">${o.submit || 'Guardar'}</button></footer>` : ''}
+  </form>`;
+  const f = $('form', dlg);
+  f.onsubmit = e => {
+    e.preventDefault();
+    if (!f.reportValidity()) return;
+    const fd = new FormData(f), v = k => String(fd.get(k) ?? '').trim();
+    if (o.onSubmit(v, fd, f) === false) return;
+    dlg.close(); save(); render();
+    if (o.after) o.after();
+  };
+  if (o.onInput) { f.addEventListener('input', e => o.onInput(f, e)); f.addEventListener('change', e => o.onInput(f, e)); o.onInput(f, null); }
+  $$('[data-close]', dlg).forEach(b => b.onclick = () => dlg.close());
+  if (!dlg.open) dlg.showModal();
+  const first = $('input.big, input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select', $('.modal-body', dlg));
+  if (first && o.onSubmit) first.focus();
+}
+function toast(msg, type = 'ok') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + type; t.textContent = msg;
+  $('#toasts').appendChild(t);
+  setTimeout(() => t.classList.add('out'), 2600);
+  setTimeout(() => t.remove(), 3000);
+}
+function download(name, content, type) {
+  const url = URL.createObjectURL(new Blob([content], { type }));
+  const a = document.createElement('a'); a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+function csv(name, rows) {
+  const s = rows.map(r => r.map(v => { v = String(v ?? ''); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';')).join('\r\n');
+  download(name, '﻿' + s, 'text/csv;charset=utf-8');
+}
+function irCobrar(aid) { ui.cobAl = aid; ui.cobInit = null; ui.cobQ = ''; if ($('#dlg').open) $('#dlg').close(); if (location.hash === '#cobrar') render(); else location.hash = 'cobrar'; }
+
+/* =====================================================================
+   CAJA DEL DÍA
+   ===================================================================== */
+function vCaja() {
+  const hoy = todayISO(), dia = ui.cajaDia || hoy, esHoy = dia === hoy;
+  const r = resumenCaja(dia), c = r.c;
+  const ms = movsDia(dia).sort((a, b) => b.ts.localeCompare(a.ts));
+  let estado;
+  if (!c) estado = esHoy ? `<div class="caja-estado off"><div><strong>La caja de hoy todavía no está abierta.</strong><br><span class="small">Se pide abrirla con el primer cobro, o abrila ahora.</span></div><button class="btn primary" data-act="abrirCaja">Abrir caja</button></div>` : `<div class="caja-estado off">No hubo caja este día.</div>`;
+  else if (!c.cerrada) estado = `<div class="caja-estado on"><div><strong>Caja abierta</strong> por ${esc(c.abre)} a las ${new Date(c.abreTs).toTimeString().slice(0, 5)} con ${money(c.inicial)} de efectivo inicial${c.reabierta ? ' <span class="small">(reabierta)</span>' : ''}</div><button class="btn primary" data-act="cerrarCaja" data-dia="${dia}">Cerrar caja</button></div>`;
+  else estado = `<div class="caja-estado done"><div><strong>Caja cerrada</strong> por ${esc(c.cierra)} · contado ${money(c.contado)} · ${c.diferencia === 0 ? 'sin diferencia ✓' : `<span style="color:var(--err)">diferencia ${c.diferencia > 0 ? '+' : ''}${money(c.diferencia)}</span>`}${c.notas ? ` · “${esc(c.notas)}”` : ''}</div>${esHoy ? '<button class="btn sm" data-act="reabrirCaja">Reabrir</button>' : ''}</div>`;
+  const porArea = Object.keys(AREAS).map(k => {
+    const x = r.ms.filter(m => m.area === k); if (!x.length) return '';
+    const s = med => sum(x.filter(m => m.medio === med), m => m.monto);
+    return `<tr><td>${AREAS[k]}</td><td class="r">${money(s('Efectivo'))}</td><td class="r">${money(s('Mercado Pago'))}</td><td class="r">${money(s('Transferencia'))}</td><td class="r"><strong>${money(sum(x, m => m.monto))}</strong></td></tr>`;
+  }).join('');
+  const hist = [...db.cajas].sort((a, b) => b.dia.localeCompare(a.dia)).slice(0, 31);
+  return `${head(esHoy ? 'Caja del día' : `Caja del ${fmtDate(dia)}`, esHoy ? `${DIAS[diaSemana(hoy)]} ${fmtDate(hoy)}${recep ? ` · atiende ${esc(recep)}` : ''}` : '', `<input type="date" id="f-cajaDia" data-ch="ui" data-key="cajaDia" value="${dia}">${esHoy ? '' : `<button class="btn" data-act="setui" data-key="cajaDia" data-val="${hoy}">Volver a hoy</button>`}<button class="btn" data-act="csvMovs" data-dia="${dia}">Exportar (CSV)</button>`)}
+  ${db.cajas.filter(x => !x.cerrada && x.dia < hoy).map(x => `<div class="banner err-b"><span>La caja del ${fmtDate(x.dia)} quedó abierta sin cerrar.</span><button class="btn sm" data-act="cerrarCaja" data-dia="${x.dia}">Cerrarla ahora</button></div>`).join('')}
+  ${!db.config.recepcionistas.length ? `<div class="banner"><span>Cargá los nombres de las personas de recepción para empezar.</span><a class="btn sm" href="#config">Ir a Configuración</a></div>` : ''}
+  ${estado}
+  <div class="kpis">
+    ${kpi('Efectivo · tiene que coincidir con la caja física', money(r.esperado), `Inicial ${money(r.inicial)} + cobros ${money(r.ingresosEf)} − egresos ${money(r.egresos)}`, 'acc')}
+    ${kpi('Mercado Pago', money(r.mp), `${r.ms.filter(m => m.medio === 'Mercado Pago').length} cobro(s)`, 'mpk')}
+    ${r.tr ? kpi('Transferencias', money(r.tr), `${r.ms.filter(m => m.medio === 'Transferencia').length} cobro(s)`) : ''}
+    ${kpi('Total cobrado en el día', money(r.total), `${r.ms.filter(m => m.monto > 0).length} cobro(s) · ${ms.filter(m => m.anulado).length} anulado(s)`, 'ok')}
+  </div>
+  ${esHoy ? `<div class="qa">
+    <a class="qa-b" href="#cobrar"><strong>Cuota / inscripción</strong><span>Dance School y Academy</span></a>
+    <a class="qa-b" href="#clases"><strong>Clases abiertas y box</strong><span>Asistencia y clase suelta</span></a>
+    <a class="qa-b" href="#talleres"><strong>Talleres y workshops</strong><span>Inscribir y cobrar</span></a>
+    <a class="qa-b" href="#competencias"><strong>Competencias</strong><span>Inscripción y traslado</span></a>
+    <a class="qa-b" href="#almacen"><strong>Almacén</strong><span>Registrar una venta</span></a>
+    <button class="qa-b out" data-act="egreso"><strong>Egreso / retiro</strong><span>Sale efectivo de la caja</span></button>
+  </div>` : ''}
+  ${porArea ? `<section class="card"><div class="card-h"><h3>Resumen por sector</h3></div><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Sector</th><th class="r">Efectivo</th><th class="r">Mercado Pago</th><th class="r">Transferencia</th><th class="r">Total</th></tr></thead><tbody>${porArea}</tbody></table></div></section>` : ''}
+  <section class="card"><div class="card-h"><h3>Movimientos ${esHoy ? 'de hoy' : 'del día'} <span class="muted small">(${ms.length})</span></h3></div>
+    ${ms.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Hora</th><th>Atendió</th><th>Sector</th><th>Detalle</th><th>Medio</th><th>Comprobante</th><th class="r">Monto</th><th></th></tr></thead><tbody>
+      ${ms.map(m => `<tr class="${m.anulado ? 'anul' : ''}"><td>${m.hora}</td><td>${esc(m.recep)}</td><td class="small">${AREAS[m.area] || m.area}</td>
+        <td><strong>${esc(m.persona || '')}</strong>${m.persona ? '<br>' : ''}<span class="small">${esc(m.concepto)}</span>${m.anulado ? `<br><span class="small" style="color:var(--err)">ANULADO · ${esc(m.anulado.motivo)} (${esc(m.anulado.recep)})</span>` : ''}</td>
+        <td>${medioBadge(m.medio)}</td><td class="small">${esc(compTxt(m))}</td><td class="r"><strong>${money(m.monto)}</strong></td>
+        <td class="actions">${m.monto > 0 ? `<button class="lnk" data-act="recibo" data-id="${m.id}">Comprobante</button>` : ''}${m.anulado ? '' : `<button class="lnk del" data-act="anularMov" data-id="${m.id}">Anular</button>`}</td></tr>`).join('')}
+    </tbody></table></div>` : empty('Todavía no hay movimientos.')}
+  </section>
+  <section class="card"><div class="card-h"><h3>Historial de cajas</h3></div>
+    ${hist.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Día</th><th>Abrió</th><th class="r">Inicial</th><th class="r">Cobros efectivo</th><th class="r">Egresos</th><th class="r">Debía haber</th><th class="r">Contado</th><th class="r">Diferencia</th><th class="r">Mercado Pago</th><th>Cerró</th></tr></thead><tbody>
+      ${hist.map(x => { const s = resumenCaja(x.dia); return `<tr><td><a href="#" data-act="setui" data-key="cajaDia" data-val="${x.dia}">${fmtDate(x.dia)}</a></td><td>${esc(x.abre)}</td><td class="r">${money(x.inicial)}</td><td class="r">${money(s.ingresosEf)}</td><td class="r">${money(s.egresos)}</td><td class="r">${money(s.esperado)}</td><td class="r">${x.cerrada ? money(x.contado) : '—'}</td><td class="r">${x.cerrada ? (x.diferencia === 0 ? badge('0', 'ok') : badge((x.diferencia > 0 ? '+' : '') + money(x.diferencia), 'err')) : badge('Abierta', 'warn')}</td><td class="r">${money(s.mp)}</td><td>${esc(x.cierra || '')}</td></tr>`; }).join('')}
+    </tbody></table></div>` : empty('Todavía no se abrió ninguna caja.')}
+  </section>`;
+}
+const contar = f => DENOM.reduce((s, v) => s + v * (+f.elements['d' + v].value || 0), 0) + (+f.elements.dOtros.value || 0);
+function cierreForm(dia) {
+  if (!needRecep()) return;
+  const c = cajaDe(dia); if (!c) return;
+  const r = resumenCaja(dia);
+  modal(`Cerrar la caja del ${fmtDate(dia)}`, `
+    <div class="kpis">${kpi('Efectivo que tiene que haber', money(r.esperado), `Inicial ${money(r.inicial)} + cobros ${money(r.ingresosEf)} − egresos ${money(r.egresos)}`, 'acc')}${kpi('Mercado Pago del día', money(r.mp), 'Verificá que coincida con la cuenta', 'mpk')}${r.tr ? kpi('Transferencias', money(r.tr)) : ''}</div>
+    <h4 class="sub">Contá el efectivo de la caja</h4>
+    <div class="denoms">${DENOM.map(v => `<label><span>$ ${v.toLocaleString('es-AR')}</span><input type="number" min="0" name="d${v}" class="num" placeholder="0"></label>`).join('')}<label><span>Monedas / otros ($)</span><input type="number" min="0" name="dOtros" class="num" placeholder="0"></label></div>
+    <div id="arqueo"></div>
+    ${field('Observaciones', `<textarea name="notas" rows="2" placeholder="Opcional"></textarea>`)}
+    <p class="small muted">Cierra: <strong>${esc(recep)}</strong></p>`, {
+    submit: 'Cerrar caja', wide: true,
+    onInput: f => {
+      const t = contar(f), dif = t - r.esperado;
+      $('#arqueo').innerHTML = `<div class="arq"><div><span>Contado</span><strong>${money(t)}</strong></div><div><span>Según el sistema</span><strong>${money(r.esperado)}</strong></div><div class="${dif === 0 ? 'ok' : 'err'}"><span>Diferencia</span><strong>${dif > 0 ? '+' : ''}${money(dif)}</strong></div></div>${dif === 0 ? '<p class="small" style="color:var(--ok);margin:6px 0 0">La caja cierra justa.</p>' : `<p class="small" style="color:var(--err);margin:6px 0 0">${dif > 0 ? 'Sobra' : 'Falta'} ${money(Math.abs(dif))}. Revisá los movimientos antes de cerrar.</p>`}`;
+    },
+    onSubmit: (v, fd, f) => {
+      const t = contar(f), dif = t - r.esperado;
+      if (dif !== 0 && !confirm(`Hay una diferencia de ${money(dif)}. ¿Cerrar la caja igual?`)) return false;
+      Object.assign(c, { cerrada: true, cierra: recep, cierreTs: new Date().toISOString(), contado: t, diferencia: dif, esperado: r.esperado, notas: v('notas') });
+      toast('Caja cerrada');
+    }
+  });
+}
+function egresoForm() {
+  withCaja(() => modal('Egreso o retiro de efectivo', `<div class="fgrid">
+      ${field('Motivo', `<input name="concepto" required placeholder="Ej: artículos de limpieza, retiro…">`, 'span2')}
+      ${field('Monto ($)', `<input name="monto" type="number" min="1" required class="big">`)}
+    </div><p class="small muted">Se descuenta del efectivo de la caja. Registra: <strong>${esc(recep)}</strong></p>`, {
+    submit: 'Registrar egreso',
+    onSubmit: v => {
+      const n = Math.round(+v('monto') || 0); if (n <= 0) { toast('Indicá el monto', 'err'); return false; }
+      registrarMov({ area: 'egreso', concepto: v('concepto'), items: [{ tipo: 'egreso', txt: v('concepto'), monto: -n }], monto: -n, medio: 'Efectivo' });
+      toast('Egreso registrado');
+    }
+  }));
+}
+
+/* =====================================================================
+   COBRAR (cuota mensual + inscripción)
+   ===================================================================== */
+function pendCuotas(a) {
+  const cur = thisMonth(), ins = (a.fechaInscripcion || cur).slice(0, 7);
+  let desde = ins > db.config.inicioControl ? ins : db.config.inicioControl;
+  if (desde > addMonth(cur, 2)) desde = addMonth(cur, 2);
+  return monthsBetween(desde, addMonth(cur, 2)).filter(m => !pagoDe(a.id, m) && cuotaMes(a, m) > 0).map(m => ({ key: 'c|' + m, m, comp: composicion(a, m) }));
+}
+function initCobro(a) {
+  ui.cobSel = {}; ui.cobInit = a.id; ui.cobDesc = String(+a.descuento || 0); ui.cobTramo = 'auto';
+  const cur = thisMonth();
+  for (const it of pendCuotas(a)) if (it.m <= cur) ui.cobSel[it.key] = true;
+  const i = inscInfo(a);
+  if (i.saldo > 0 && (!i.vence || cur >= i.vence)) ui.cobSel.i = true;
+  ui.cobInsc = String(inscSugerido(a));
+}
+function cobroCalc(a) {
+  const desc = Math.min(100, Math.max(0, +ui.cobDesc || 0)), O = tramoOpciones();
+  const pend = pendCuotas(a).map(it => {
+    const tr = ui.cobTramo === 'auto' ? tramoDe(it.m) : O.find(o => o.key === ui.cobTramo) || tramoDe(it.m);
+    return { ...it, tr, base: it.comp.total, monto: aplicar(it.comp.total, tr.pct, desc) };
+  });
+  const ins = inscInfo(a), sel = pend.filter(it => ui.cobSel[it.key]);
+  const inscM = ui.cobSel.i && ins.saldo > 0 ? Math.min(ins.saldo, Math.max(0, Math.round(+ui.cobInsc || 0))) : 0;
+  return { desc, pend, ins, sel, inscM, total: sum(sel, it => it.monto) + inscM };
+}
+function vCobrar() {
+  const a = alumno(ui.cobAl);
+  let res = [];
+  if (ui.cobQ) { const q = norm(ui.cobQ); res = db.alumnos.filter(x => activo(x) && norm(`${x.nombre} ${x.apellido} ${x.apellido} ${x.nombre} ${x.dni}`).includes(q)).sort(byName).slice(0, 8); }
+  const buscador = `<section class="card"><div class="search-big">${uiSearch('cobQ', '🔍  Buscá al alumno por nombre, apellido o DNI…')}</div>
+    ${ui.cobQ ? (res.length ? `<div class="results">${res.map(x => `<button class="result" data-act="cobElegir" data-id="${x.id}"><span><strong>${esc(nombreAl(x))}</strong><br><span class="small">${etiquetasAlumno(x)}</span></span>${deudaBadge(x)}</button>`).join('')}</div>` : `<p class="muted small">No se encontró a nadie. Si es nuevo, <a href="#alumnos">inscribilo acá</a>.</p>`) : ''}</section>`;
+  const titulo = head('Cobrar', 'Cuota mensual e inscripción');
+  if (!a) return titulo + buscador + (db.alumnos.length ? '' : empty('Todavía no hay alumnos. Inscribilos en “Alumnos e inscripción”.'));
+  if (ui.cobInit !== a.id) initCobro(a);
+  const k = cobroCalc(a), cur = thisMonth(), compHoy = composicion(a, cur);
+  const rows = k.pend.map(it => `<label class="pick ${ui.cobSel[it.key] ? 'on' : ''}"><input type="checkbox" data-ch="cobItem" data-key="${it.key}" ${ui.cobSel[it.key] ? 'checked' : ''}>
+      <span class="pick-main"><strong>Cuota ${fmtMonth(it.m)}</strong><span class="small muted">${it.comp.L.map(l => esc(l.txt)).join(' + ')}</span></span>
+      <span class="pick-calc small">${money(it.base)} · <span class="${it.tr.pct > 0 ? 'rec' : it.tr.pct < 0 ? 'okc' : ''}">${esc(it.tr.label)}</span>${k.desc ? ` · desc. −${k.desc}%` : ''}</span>
+      <strong class="pick-m">${money(it.monto)}</strong></label>`).join('');
+  const i = k.ins;
+  const inscTit = +a.insc.pagos === 2 ? (i.pagado ? 'Inscripción · 2do pago (cancelación)' : 'Inscripción · 1er pago de 2') : 'Inscripción';
+  const inscSub = i.vence ? `1er pago el ${fmtDate(i.primera)} · la cancelación corresponde en ${fmtMonth(i.vence)}${cur < i.vence ? ' (todavía no venció)' : cur > i.vence ? ' · ATRASADA' : ''}` : `Total ${money(i.total)} · ${+a.insc.pagos === 2 ? 'en 2 pagos' : 'en 1 pago'}${i.pagado ? ` · ya pagó ${money(i.pagado)}` : ''}`;
+  const inscRow = i.saldo > 0 ? `<label class="pick ${ui.cobSel.i ? 'on' : ''}"><input type="checkbox" data-ch="cobItem" data-key="i" ${ui.cobSel.i ? 'checked' : ''}>
+      <span class="pick-main"><strong>${inscTit}</strong><span class="small muted">${inscSub}</span></span>
+      <span class="pick-calc small">Monto: <input type="number" class="num" min="0" max="${i.saldo}" value="${esc(ui.cobInsc)}" data-ch="cobInsc" id="f-cobInsc"></span>
+      <strong class="pick-m">${money(k.inscM || Math.min(i.saldo, +ui.cobInsc || 0))}</strong></label>` : '';
+  const tabla = compHoy.total ? `<div class="tramos">${tramoOpciones().map(o => `<div class="${tramoDe(cur).key === o.key ? 'hl' : ''}"><span>${esc(o.label.replace(/ \(.*\)/, ''))}</span><strong>${money(aplicar(compHoy.total, o.pct, a.descuento))}</strong></div>`).join('')}</div>` : '';
+  const planBtn = db.planes.length && compHoy.total ? `<button class="btn sm" data-act="planCobro" data-aid="${a.id}">Pagar con un plan de varios meses…</button>` : '';
+  const hist = db.movs.filter(m => m.alumnoId === a.id).sort((x, y) => y.ts.localeCompare(x.ts)).slice(0, 6);
+  return `${titulo}${buscador}
+  <div class="grid2 wide-left">
+    <section class="card">
+      <div class="card-h"><div><h3>${esc(nombreAl(a))}${descBadge(a)}</h3><p class="small" style="margin:4px 0 0">${etiquetasAlumno(a)}</p></div>
+        <div><button class="lnk" data-act="ficha" data-id="${a.id}">Ver ficha</button><button class="lnk" data-act="cobLimpiar">Cambiar de alumno</button></div></div>
+      ${tabla ? `<p class="small muted" style="margin:0 0 6px">Cuota de ${fmtMonth(cur)} según el día de pago:</p>${tabla}` : ''}
+      ${rows || inscRow ? `<p class="small muted">Tildá lo que paga hoy:</p><div class="picks">${inscRow}${rows}</div>` : empty('No tiene nada pendiente. Está al día.')}
+      <div class="cob-opts">
+        ${field('Precio de la cuota', `<select id="f-cobTramo" data-ch="ui" data-key="cobTramo">${opts([['auto', 'Automático según la fecha'], ...tramoOpciones().map(o => [o.key, o.label])], ui.cobTramo)}</select>`)}
+        ${field('Descuento extra (%)', `<input type="number" min="0" max="100" step="0.5" id="f-cobDesc" data-ch="ui" data-key="cobDesc" value="${esc(ui.cobDesc)}">`)}
+        <div class="plan-btns">${planBtn}</div>
+      </div>
+    </section>
+    <section class="card cob-total">
+      <span class="muted">Total a cobrar</span>
+      <strong class="big-total">${money(k.total)}</strong>
+      <span class="small muted">${k.sel.length} cuota(s)${k.inscM ? ' + inscripción' : ''}</span>
+      <button class="btn primary big" data-act="cobConfirmar" ${k.total > 0 ? '' : 'disabled'}>Cobrar ${money(k.total)}</button>
+      ${hist.length ? `<h4 class="sub">Últimos pagos</h4>${hist.map(m => `<div class="hist-row ${m.anulado ? 'anul' : ''}"><span>${fmtDate(m.dia)} · ${esc(m.concepto)} · ${esc(m.medio)}</span><strong>${money(m.monto)}</strong></div>`).join('')}` : ''}
+    </section>
+  </div>`;
+}
+function confirmarCobro() {
+  const a = alumno(ui.cobAl); if (!a) return;
+  const k = cobroCalc(a); if (k.total <= 0) return;
+  const items = [];
+  if (k.inscM) items.push({ tipo: 'inscripcion', txt: (+a.insc.pagos === 2 ? (k.ins.pagado ? 'Inscripción · 2do pago' : 'Inscripción · 1er pago') : 'Inscripción') + (k.inscM < k.ins.saldo && +a.insc.pagos !== 2 ? ' (parcial)' : ''), monto: k.inscM });
+  for (const it of k.sel) items.push({ tipo: 'cuota', mes: it.m, base: it.base, pct: it.tr.pct, tramo: it.tr.label, desc: k.desc, txt: `Cuota ${fmtMonth(it.m)} (${it.tr.label})`, monto: it.monto });
+  const concepto = [k.inscM ? items[0].txt : '', k.sel.length ? `Cuota ${k.sel.map(it => fmtMonthShort(it.m)).join(', ')}` : ''].filter(Boolean).join(' + ');
+  const area = k.sel.length ? (!schoolGroups(a).length && a.acad ? 'academy' : 'cuota') : (!schoolGroups(a).length && a.acad ? 'academy' : 'inscripcion');
+  cobroModal({
+    area, concepto, alumnoId: a.id, items, total: k.total, medios: M_BASIC,
+    apply: mov => {
+      for (const it of items.filter(x => x.tipo === 'cuota')) db.pagos.push({ id: uid(), alumnoId: a.id, periodo: it.mes, monto: it.monto, base: it.base, pct: it.pct, tramo: it.tramo, desc: it.desc, movId: mov.id, historico: false, fecha: mov.dia, medio: mov.medio });
+      ui.cobInit = null;
+    }
+  });
+}
+function calcPlan({ a, mes, pl, desc, recOn }) {
+  const meses = []; for (let m = mes, n = 0; meses.length < pl.meses && n < 24; m = addMonth(m, 1), n++) if (cuotaMes(a, m) > 0) meses.push(m);
+  const pagados = meses.filter(m => pagoDe(a.id, m)), bases = meses.map(m => cuotaMes(a, m)), subtotal = sum(bases, x => x);
+  const conPlan = pl.modo === 'precio' ? +pl.valor || 0 : subtotal * (1 - (+pl.valor || 0) / 100), conDesc = conPlan * (1 - (+desc || 0) / 100), fm = thisMonth();
+  const items = meses.map((m, i) => { const parte = subtotal ? conDesc * bases[i] / subtotal : conDesc / meses.length; const rec = recOn && fm > m ? parte * db.config.recargo / 100 : 0; return { m, base: bases[i], parte, rec, monto: Math.round(parte + rec) }; });
+  return { meses, pagados, items, subtotal, conDesc, total: sum(items, x => x.monto) };
+}
+function planCobroForm(aid) {
+  const a = alumno(aid); if (!a || !db.planes.length) return;
+  const primero = pendCuotas(a)[0]?.m || thisMonth();
+  const leer = f => ({ a, mes: f.elements.mes.value || primero, pl: plan(f.elements.planId.value), desc: Math.min(100, Math.max(0, +f.elements.desc.value || 0)), recOn: f.elements.recOn.checked });
+  let res = null;
+  modal('Pagar con un plan de varios meses', `<div class="fgrid">
+      ${field('Plan', select('planId', db.planes.map(p => [p.id, `${p.nombre} · ${p.meses} meses${p.modo === 'precio' ? ` por ${money(p.valor)}` : ` con ${p.valor}% de descuento`}`]), db.planes[0].id), 'span2')}
+      ${field('Desde el mes', `<input name="mes" type="month" value="${primero}" required>`)}
+      ${field('Descuento extra (%)', `<input name="desc" type="number" min="0" max="100" step="0.5" value="${+a.descuento || 0}">`)}
+      <label class="field chk spanall"><input type="checkbox" name="recOn" checked> Recargo del ${db.config.recargo}% a los meses ya vencidos</label>
+    </div><div id="calc" class="calc"></div>`, {
+    submit: 'Continuar al cobro', wide: true,
+    onInput: f => {
+      const r = calcPlan(leer(f));
+      $('#calc').innerHTML = `${r.pagados.length ? `<div class="banner err-b">Ya está pago: ${r.pagados.map(fmtMonth).join(', ')}.</div>` : ''}
+        <table class="tbl"><thead><tr><th>Mes</th><th class="r">Cuota</th><th class="r">Con plan</th><th class="r">Recargo</th><th class="r">A pagar</th></tr></thead><tbody>
+        ${r.items.map(x => `<tr><td>${fmtMonth(x.m)}</td><td class="r">${money(x.base)}</td><td class="r">${money(x.parte)}</td><td class="r">${x.rec ? '+' + money(x.rec) : '—'}</td><td class="r">${money(x.monto)}</td></tr>`).join('')}
+        </tbody><tfoot><tr><td>Total</td><td class="r">${money(r.subtotal)}</td><td class="r">${money(r.conDesc)}</td><td></td><td class="r total">${money(r.total)}</td></tr></tfoot></table>`;
+    },
+    onSubmit: (v, fd, f) => { const p = leer(f), r = calcPlan(p); if (r.pagados.length || !r.items.length) { toast('Revisá los meses del plan', 'err'); return false; } res = { p, r }; },
+    after: () => {
+      if (!res) return;
+      const { p, r } = res, paqueteId = uid();
+      const items = r.items.map(x => ({ tipo: 'cuota', mes: x.m, base: x.base, pct: 0, tramo: p.pl.nombre, desc: p.desc, txt: `Cuota ${fmtMonth(x.m)} (${p.pl.nombre})`, monto: x.monto }));
+      cobroModal({
+        area: !schoolGroups(a).length && a.acad ? 'academy' : 'cuota', concepto: `${p.pl.nombre}: ${r.items.map(x => fmtMonthShort(x.m)).join(', ')}`, alumnoId: aid, items, total: r.total, medios: M_BASIC,
+        apply: mov => { for (const it of items) db.pagos.push({ id: uid(), alumnoId: aid, periodo: it.mes, monto: it.monto, base: it.base, pct: 0, tramo: it.tramo, desc: it.desc, planId: p.pl.id, paqueteId, movId: mov.id, historico: false, fecha: mov.dia, medio: mov.medio }); ui.cobInit = null; }
+      });
+    }
+  });
+}
+
+/* =====================================================================
+   RESUMEN
+   ===================================================================== */
+function vPanel() {
+  const mes = thisMonth(), cs = cuotasDelMes(mes), pagadas = cs.filter(c => c.pago), pend = cs.filter(c => !c.pago);
+  const activos = db.alumnos.filter(activo);
+  const atrasados = activos.map(a => ({ a, d: deudaAlumno(a).filter(x => x.mes < mes) })).filter(x => x.d.length).sort((x, y) => y.d.length - x.d.length || byName(x.a, y.a));
+  const inscPend = activos.filter(a => inscInfo(a).vence);
+  const dias = db.config.ultimoBackup ? (Date.now() - new Date(db.config.ultimoBackup)) / 864e5 : Infinity;
+  return `${head('Resumen', `Cuotas de ${fmtMonth(mes)} · hoy ${tramoDe(mes).label}`)}
+  ${db.alumnos.length && dias > 7 ? `<div class="banner"><span>${db.config.ultimoBackup ? `La última copia de seguridad es del ${fmtDate(db.config.ultimoBackup.slice(0, 10))}.` : 'Todavía no se hizo ninguna copia de seguridad.'}</span><button class="btn sm" data-act="exportJSON">Descargar copia</button></div>` : ''}
+  <div class="kpis">
+    ${kpi('Alumnos activos', activos.length, `Grupos ${activos.filter(a => schoolGroups(a).length).length} · Academy ${activos.filter(a => a.acad).length} · Sin grupo ${activos.filter(a => sinGrupo(a)).length}`, 'acc')}
+    ${kpi('Cuotas cobradas del mes', money(sum(pagadas, c => c.monto)), `${pagadas.length} de ${cs.length}`, 'ok')}
+    ${kpi('Cuotas pendientes del mes', money(sum(pend, c => c.monto)), `${pend.length} sin pagar`, pend.length ? 'warn' : '')}
+    ${kpi('2do pago de inscripción pendiente', inscPend.length, money(sum(inscPend, a => inscInfo(a).saldo)), inscPend.length ? 'err' : '')}
+  </div>
+  <div class="grid2">
+    <section class="card"><div class="card-h"><h3>Personas por grupo</h3><a href="#grupos" class="link">Ver grupos →</a></div>${tablaOcupacion(mes)}</section>
+    <section class="card"><div class="card-h"><h3>Cuotas atrasadas</h3><a href="#aldia" class="link">Ponerse al día →</a></div>
+      ${atrasados.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Alumno</th><th>Adeuda</th><th class="r">Total</th><th></th></tr></thead><tbody>
+        ${atrasados.slice(0, 15).map(x => `<tr><td><a href="#" data-act="ficha" data-id="${x.a.id}">${esc(nombreAl(x.a))}</a></td><td>${x.d.map(d => `<span class="tag">${fmtMonthShort(d.mes)}</span>`).join(' ')}</td><td class="r">${money(sum(x.d, d => d.monto))}</td><td class="actions"><button class="btn sm" data-act="cobIr" data-id="${x.a.id}">Cobrar</button></td></tr>`).join('')}
+      </tbody></table></div>${atrasados.length > 15 ? `<p class="muted small">…y ${atrasados.length - 15} más (ver Reportes).</p>` : ''}` : empty('No hay cuotas atrasadas de meses anteriores.')}
+    </section>
+  </div>
+  ${inscPend.length ? `<section class="card"><div class="card-h"><h3>Inscripciones en 2 pagos: falta la cancelación</h3></div><table class="tbl"><thead><tr><th>Alumno</th><th>1er pago</th><th>2do pago corresponde</th><th class="r">Saldo</th><th></th></tr></thead><tbody>
+    ${inscPend.sort((x, y) => inscInfo(x).vence.localeCompare(inscInfo(y).vence)).map(a => { const i = inscInfo(a); return `<tr><td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a></td><td>${fmtDate(i.primera)}</td><td>${fmtMonth(i.vence)} ${mes > i.vence ? badge('atrasado', 'err') : mes === i.vence ? badge('este mes', 'warn') : ''}</td><td class="r">${money(i.saldo)}</td><td class="actions"><button class="btn sm" data-act="cobIr" data-id="${a.id}">Cobrar</button></td></tr>`; }).join('')}
+  </tbody></table></section>` : ''}`;
+}
+function tablaOcupacion(mes) {
+  if (!db.grupos.length) return empty('Todavía no hay grupos.');
+  let rows = '', lastCat = null;
+  for (const g of gruposOrdenados()) {
+    const ints = integrantes(g.id), pag = ints.filter(a => pagoDe(a.id, mes)).length;
+    if (g.categoria !== lastCat) { rows += `<tr><td colspan="3" style="padding-top:12px">${catBadge(g.categoria)}</td></tr>`; lastCat = g.categoria; }
+    rows += `<tr><td><a href="#" data-act="grupoVer" data-id="${g.id}">${esc(g.nombre)}</a></td><td>${barra(ints.length, g.cupo)}</td><td class="r small">${pag}/${ints.length} pagaron</td></tr>`;
+  }
+  return `<div class="tbl-wrap"><table class="tbl"><tbody>${rows}</tbody></table></div>`;
+}
+
+/* =====================================================================
+   REPORTES
+   ===================================================================== */
+function rango() {
+  const hoy = todayISO(), mes = thisMonth();
+  if (ui.rPreset === 'semana') return [lunesDe(hoy), hoy, 'Esta semana'];
+  if (ui.rPreset === 'mes') return [mes + '-01', hoy, `${fmtMonth(mes)} (hasta hoy)`];
+  if (ui.rPreset === 'mesAnt') { const m = addMonth(mes, -1), [y, mo] = m.split('-').map(Number); return [m + '-01', `${m}-${pad(new Date(y, mo, 0).getDate())}`, fmtMonth(m)]; }
+  return [ui.rDesde, ui.rHasta, `Del ${fmtDate(ui.rDesde)} al ${fmtDate(ui.rHasta)}`];
+}
+function datosReporte() {
+  const [d, h, nombre] = rango();
+  const ms = db.movs.filter(m => !m.anulado && m.dia >= d && m.dia <= h);
+  const ing = ms.filter(m => m.monto > 0), eg = ms.filter(m => m.monto < 0);
+  const bajas = db.alumnos.filter(a => a.fechaBaja && a.fechaBaja >= d && a.fechaBaja <= h).sort(byName);
+  const salidas = db.cambios.filter(c => c.fecha >= d && c.fecha <= h && c.quitados.length);
+  const altas = db.alumnos.filter(a => a.fechaInscripcion >= d && a.fechaInscripcion <= h).sort(byName);
+  const deudores = db.alumnos.filter(activo).map(a => ({ a, d: deudaAlumno(a), i: inscInfo(a) })).filter(x => x.d.length || (x.i.saldo && (!x.i.vence || thisMonth() >= x.i.vence))).sort((x, y) => byName(x.a, y.a));
+  return { d, h, nombre, ms, ing, eg, bajas, salidas, altas, deudores };
+}
+function vReportes() {
+  const R = datosReporte();
+  const porMedio = ['Efectivo', 'Mercado Pago', 'Transferencia'].map(m => ({ l: m, v: sum(R.ing.filter(x => x.medio === m), x => x.monto), c: MEDIO_COL[m] }));
+  const porArea = Object.keys(AREAS).filter(k => k !== 'egreso').map(k => ({ l: AREAS[k], v: sum(R.ing.filter(x => x.area === k), x => x.monto), c: AREA_COL[k] }));
+  const dias = []; for (let x = R.d; x <= R.h && dias.length < 62; x = addDays(x, 1)) dias.push({ l: fmtDate(x), s: x.slice(8), v: sum(R.ing.filter(m => m.dia === x), m => m.monto) });
+  const porGrupo = gruposOrdenados().map(g => ({ l: g.nombre, v: integrantes(g.id).length, c: g.categoria === 'academy' ? '#5b2fb0' : 'var(--brand)' }));
+  const totDeuda = sum(R.deudores, x => sum(x.d, y => y.monto) + (x.i.vence && thisMonth() < x.i.vence ? 0 : x.i.saldo));
+  return `${head('Reportes', R.nombre, `<button class="btn" data-act="csvReporte">Exportar (CSV)</button><button class="btn primary" data-act="imprimir">Imprimir / guardar PDF</button>`)}
+  <div class="filters no-print">${chipsUi('rPreset', [['semana', 'Esta semana'], ['mes', 'Este mes'], ['mesAnt', 'Mes anterior'], ['custom', 'Elegir fechas']], 'margin:0')}
+    ${ui.rPreset === 'custom' ? `<input type="date" id="f-rDesde" data-ch="ui" data-key="rDesde" value="${ui.rDesde}"> a <input type="date" id="f-rHasta" data-ch="ui" data-key="rHasta" value="${ui.rHasta}">` : ''}</div>
+  <div class="kpis">
+    ${kpi('Recaudación', money(sum(R.ing, m => m.monto)), `${R.ing.length} cobro(s)`, 'acc')}
+    ${kpi('Efectivo', money(porMedio[0].v), `Egresos: ${money(-sum(R.eg, m => m.monto))}`, 'ok')}
+    ${kpi('Mercado Pago', money(porMedio[1].v), porMedio[2].v ? `Transferencias: ${money(porMedio[2].v)}` : '', 'mpk')}
+    ${kpi('Altas', R.altas.length, 'inscripciones nuevas')}
+    ${kpi('Bajas', R.bajas.length + R.salidas.length, `${R.bajas.length} dejaron · ${R.salidas.length} cambiaron/salieron de un grupo`, R.bajas.length ? 'err' : '')}
+    ${kpi('Adeudan', R.deudores.length, money(totDeuda), R.deudores.length ? 'warn' : '')}
+  </div>
+  <div class="grid2">
+    <section class="card"><div class="card-h"><h3>Recaudación por medio de pago</h3></div>${pie(porMedio)}</section>
+    <section class="card"><div class="card-h"><h3>Recaudación por sector</h3></div>${bars(porArea)}</section>
+  </div>
+  ${dias.length > 1 ? `<section class="card"><div class="card-h"><h3>Recaudación por día</h3></div>${cols(dias)}</section>` : ''}
+  <div class="grid2">
+    <section class="card"><div class="card-h"><h3>Bajas del período</h3></div>
+      ${R.bajas.length || R.salidas.length ? `<table class="tbl"><thead><tr><th>Alumno</th><th>Qué dejó</th><th>Fecha</th><th>Motivo</th></tr></thead><tbody>
+        ${R.bajas.map(a => `<tr><td>${esc(nombreAl(a))}</td><td>${etiquetasAlumno(a)}</td><td>${fmtDate(a.fechaBaja)}</td><td class="small">${esc(a.motivoBaja || '—')}</td></tr>`).join('')}
+        ${R.salidas.map(c => `<tr><td>${esc(nombreAl(alumno(c.alumnoId)))}</td><td>${c.quitados.map(id => `<span class="tag">${esc(grupo(id)?.nombre || 'grupo eliminado')}</span>`).join(' ')}${c.agregados.length ? ` → ${c.agregados.map(id => `<span class="tag">${esc(grupo(id)?.nombre || '')}</span>`).join(' ')}` : ''}</td><td>${fmtDate(c.fecha)}</td><td class="small">${c.agregados.length ? 'Cambio de grupo' : 'Salió del grupo'}</td></tr>`).join('')}
+      </tbody></table>` : empty('Nadie se dio de baja en este período.')}
+    </section>
+    <section class="card"><div class="card-h"><h3>Altas del período</h3></div>
+      ${R.altas.length ? `<table class="tbl"><thead><tr><th>Alumno</th><th>Inscripto en</th><th>Fecha</th></tr></thead><tbody>${R.altas.map(a => `<tr><td>${esc(nombreAl(a))}</td><td>${etiquetasAlumno(a)}</td><td>${fmtDate(a.fechaInscripcion)}</td></tr>`).join('')}</tbody></table>` : empty('Sin altas en este período.')}
+    </section>
+  </div>
+  <section class="card"><div class="card-h"><h3>Quiénes adeudan (al día de hoy)</h3></div>
+    ${R.deudores.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Alumno</th><th>Grupo</th><th>Cuotas adeudadas</th><th>Inscripción</th><th class="r">Total</th></tr></thead><tbody>
+      ${R.deudores.map(x => { const si = x.i.vence && thisMonth() < x.i.vence ? 0 : x.i.saldo; return `<tr><td><a href="#" data-act="ficha" data-id="${x.a.id}">${esc(nombreAl(x.a))}</a></td><td>${etiquetasAlumno(x.a)}</td><td>${x.d.map(d => `<span class="tag">${fmtMonthShort(d.mes)}</span>`).join(' ') || '—'}</td><td>${si ? money(si) : '—'}</td><td class="r"><strong>${money(sum(x.d, d => d.monto) + si)}</strong></td></tr>`; }).join('')}
+    </tbody><tfoot><tr><td colspan="4">Total adeudado</td><td class="r">${money(totDeuda)}</td></tr></tfoot></table></div>` : empty('Nadie adeuda. 🎉')}
+  </section>
+  <section class="card"><div class="card-h"><h3>Alumnos por grupo (hoy)</h3></div>${bars(porGrupo, n => `${n}`)}</section>
+  <section class="card no-print"><div class="card-h"><h3>Exportar listas</h3></div>
+    <div class="vhead-actions"><button class="btn" data-act="csvListas">Listas de alumnos por grupo (CSV)</button><button class="btn" data-act="csvAsistMes">Asistencia clases abiertas y box del mes (CSV)</button><button class="btn" data-act="csvAlumnos">Todos los alumnos (CSV)</button><button class="btn" data-act="csvTodosMovs">Todos los movimientos de caja (CSV)</button></div>
+  </section>`;
+}
+
+/* =====================================================================
+   GRUPOS (Dance School)
+   ===================================================================== */
+function preciosTramo(base) { return tramoOpciones().map(o => `<span title="${esc(o.label)}">${esc(o.label.split(' (')[0].replace('Del ', '').replace(' al ', '–').replace('Desde el ', '+'))}: <strong>${money(aplicar(base, o.pct))}</strong></span>`).join(' · '); }
+function vGrupos() {
+  const mes = thisMonth(), f = ['elite', 'competencia', 'recreativo'].includes(ui.grupoCat) ? ui.grupoCat : '';
+  const school = gruposOrdenados('school'), gs = school.filter(g => !f || g.categoria === f);
+  return `${head('Dance School · Grupos', 'Integrantes, cupos, inscripción y cuota de cada grupo', `<button class="btn" data-act="aumento">Aplicar aumento</button><button class="btn primary" data-act="grupoNuevo" data-cat="${f || 'recreativo'}">+ Nuevo grupo</button>`)}
+  <div class="kpis">${kpi('Alumnos en grupos', db.alumnos.filter(a => activo(a) && schoolGroups(a).length).length, `${school.length} grupos`, 'acc')}${['elite', 'competencia', 'recreativo'].map(k => { const gsk = school.filter(g => g.categoria === k); return kpi(`Grupos ${CATS[k].toLowerCase()}`, `${new Set(db.alumnos.filter(a => activo(a) && a.grupoIds.some(id => gsk.some(g => g.id === id))).map(a => a.id)).size} alumno(s)`, `${gsk.length} grupo(s)`); }).join('')}</div>
+  ${chipsUi('grupoCat', [['', 'Todos', school.length], ...['elite', 'competencia', 'recreativo'].map(k => [k, CATS[k], school.filter(g => g.categoria === k).length])])}
+  ${gs.length ? `<div class="cards">${gs.map(g => cardGrupo(g, mes)).join('')}</div>` : empty('No hay grupos en esta categoría.')}`;
+}
+function cardGrupo(g, mes) {
+  const ints = integrantes(g.id), pag = ints.filter(a => pagoDe(a.id, mes)).length, base = cuotaDe(g, mes);
+  return `<article class="gcard cat-${g.categoria}">
+    <div class="gcard-top">${catBadge(g.categoria)}<div><button class="lnk" data-act="grupoEditar" data-id="${g.id}">Editar</button><button class="lnk del" data-act="grupoBorrar" data-id="${g.id}">Eliminar</button></div></div>
+    <h3>${esc(g.nombre)}</h3>
+    <p class="muted small">${esc(g.horario || 'Sin horario cargado')}${g.profesor ? ' · ' + esc(g.profesor) : ''}</p>
+    <div class="gcard-count"><strong>${ints.length}</strong><span>${g.cupo ? `de ${g.cupo} lugares` : 'integrantes'}</span></div>
+    ${barra(ints.length, g.cupo)}
+    <dl class="mini"><div><dt>Cuota ${fmtMonthShort(mes)}</dt><dd>${money(base)}</dd></div><div><dt>Inscripción</dt><dd>${money(g.inscripcion)}</dd></div><div><dt>Pagaron ${fmtMonthShort(mes)}</dt><dd>${pag} / ${ints.length}</dd></div></dl>
+    <p class="small muted" style="margin:0">${preciosTramo(base)}</p>
+    <div class="row2"><button class="btn" data-act="grupoVer" data-id="${g.id}">Ver lista</button><button class="btn" data-act="precios" data-id="${g.id}">Precios por mes</button></div>
+  </article>`;
+}
+function grupoForm(g, cat) {
+  const nuevo = !g;
+  g = g || { nombre: '', categoria: cat || 'recreativo', cuota: '', inscripcion: '', cupo: '', horario: '', profesor: '', precioGrupo: '', precioGrupoCA: '' };
+  const esAc = g.categoria === 'academy';
+  modal(nuevo ? (esAc ? 'Nueva categoría de Academy' : 'Nuevo grupo') : `Editar ${esAc ? 'categoría' : 'grupo'}`, `<div class="fgrid">
+    ${field(esAc ? 'Nombre de la categoría' : 'Nombre del grupo', `<input name="nombre" required value="${esc(g.nombre)}">`, 'span2')}
+    ${esAc ? '<input type="hidden" name="categoria" value="academy">' : field('Categoría', select('categoria', ['elite', 'competencia', 'recreativo'].map(k => [k, CATS[k]]), g.categoria))}
+    ${field(esAc ? 'Cuota mensual (sólo Academy) $' : 'Cuota mensual estándar (del 11 al 15) $', `<input name="cuota" type="number" min="0" value="${esc(g.cuota)}">`)}
+    ${esAc ? field('Precio para alumnos de grupo (se suma a la cuota del grupo) $', `<input name="precioGrupo" type="number" min="0" value="${esc(g.precioGrupo)}">`) + field('Precio para alumnos de grupo + clases abiertas $', `<input name="precioGrupoCA" type="number" min="0" value="${esc(g.precioGrupoCA)}">`) : ''}
+    ${field('Inscripción ($)', `<input name="inscripcion" type="number" min="0" value="${esc(g.inscripcion)}">`)}
+    ${field('Cupo máximo', `<input name="cupo" type="number" min="0" value="${esc(g.cupo || '')}" placeholder="Sin límite">`)}
+    ${field('Horario', `<input name="horario" value="${esc(g.horario)}">`)}
+    ${field(esAc ? 'Docentes' : 'Profesor/a', `<input name="profesor" value="${esc(g.profesor)}">`)}
+  </div><p class="small muted">El precio de la cuota baja si se paga del 1 al 10 y sube ${db.config.recargo}% desde el día 16 (se configura en Configuración).</p>`, {
+    onSubmit: v => {
+      const o = { nombre: v('nombre'), categoria: v('categoria'), cuota: +v('cuota') || 0, inscripcion: +v('inscripcion') || 0, cupo: +v('cupo') || 0, horario: v('horario'), profesor: v('profesor') };
+      if (esAc) { o.precioGrupo = +v('precioGrupo') || 0; o.precioGrupoCA = +v('precioGrupoCA') || 0; }
+      if (nuevo) db.grupos.push({ id: uid(), precios: [], ...o }); else Object.assign(g, o);
+      toast(nuevo ? 'Creado' : 'Actualizado');
+    }
+  });
+}
+function verGrupo(gid) {
+  const g = grupo(gid); if (!g) return;
+  const mes = thisMonth(), ints = integrantes(gid), pag = ints.filter(a => pagoDe(a.id, mes)).length;
+  modal(`${g.nombre} · ${ints.length} integrante(s)`, `
+    <p class="muted" style="margin-top:0">${catBadge(g.categoria)} ${pag} pagaron ${fmtMonth(mes)}, ${ints.length - pag} pendientes</p>
+    ${ints.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>#</th><th>Nombre</th><th>Edad</th><th>Contacto</th><th>Adicionales</th><th>Inscripción</th><th>Cuota ${fmtMonthShort(mes)}</th><th></th></tr></thead><tbody>
+      ${ints.map((a, i) => { const p = pagoDe(a.id, mes); return `<tr><td class="muted">${i + 1}</td><td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a>${descBadge(a)}</td><td>${edad(a.fechaNac)}</td><td>${esc(a.telefono || a.telTutor || '—')}</td><td class="small">${[a.ca ? 'Clases abiertas' : '', a.box ? 'Box' : '', a.acad && g.categoria !== 'academy' ? 'Academy' : ''].filter(Boolean).join(', ') || '—'}</td><td>${inscEstado(a)}</td><td>${p ? badge('Pagó', 'ok') : badge(`Debe ${money(esperado(a, mes))}`, 'warn')}</td><td class="r"><button type="button" class="btn sm" data-act="cobIr" data-id="${a.id}">Cobrar</button></td></tr>`; }).join('')}
+    </tbody></table></div>` : empty('Todavía no hay integrantes.')}
+    <div class="modal-actions"><button type="button" class="btn" data-act="imprimirGrupo" data-id="${g.id}">Imprimir lista de asistencia</button><button type="button" class="btn" data-act="csvGrupo" data-id="${g.id}">Exportar (CSV)</button></div>`, { wide: true });
+}
+
+/* =====================================================================
+   ACADEMY
+   ===================================================================== */
+function vAcademy() {
+  const mes = thisMonth(), cats = gruposOrdenados('academy');
+  let est = db.alumnos.filter(a => activo(a) && a.acad).sort(byName);
+  const total = est.length;
+  if (ui.acQ) { const q = norm(ui.acQ); est = est.filter(a => norm(`${a.nombre} ${a.apellido} ${a.dni}`).includes(q)); }
+  const cs = cuotasDelMes(mes, 'academy'), pg = cs.filter(c => c.pago), np = cs.filter(c => !c.pago);
+  return `${head('Academy · Profesorado', 'Full y Middle, especializaciones y precios para alumnos de grupo', `<button class="btn" data-act="irInscribir" data-tipo="academy">Inscribir estudiante</button><button class="btn" data-act="grupoNuevo" data-cat="academy">+ Nueva categoría</button>`)}
+  <div class="kpis">
+    ${kpi('Estudiantes activos', total, cats.map(g => `${g.nombre} ${integrantes(g.id).length}`).join(' · '), 'acc')}
+    ${kpi('También en un grupo', est.filter(a => schoolGroups(a).length).length, 'con precio especial')}
+    ${kpi(`Cobrado ${fmtMonthShort(mes)}`, money(sum(pg, c => c.monto)), `${pg.length} de ${cs.length} cuotas`, 'ok')}
+    ${kpi('Falta cobrar', money(sum(np, c => c.monto)), `${np.length} cuota(s)`, np.length ? 'warn' : '')}
+  </div>
+  <div class="grid2">
+    <section class="card"><div class="card-h"><h3>Categorías y precios</h3></div>
+      <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Categoría</th><th class="r">Sólo Academy</th><th class="r">Alumno de grupo</th><th class="r">Grupo + clases abiertas</th><th class="r">Inscripción</th><th></th></tr></thead><tbody>
+        ${cats.map(g => `<tr><td><strong>${esc(g.nombre)}</strong><br><span class="small muted">${integrantes(g.id).length} estudiante(s)</span></td><td class="r">${money(cuotaDe(g, mes))}</td><td class="r">${+g.precioGrupo ? '+' + money(g.precioGrupo) : '<span class="muted">—</span>'}</td><td class="r">${+g.precioGrupoCA ? '+' + money(g.precioGrupoCA) : '<span class="muted">—</span>'}</td><td class="r">${money(g.inscripcion)}</td><td class="actions"><button class="lnk" data-act="grupoEditar" data-id="${g.id}">Editar</button><button class="lnk" data-act="grupoVer" data-id="${g.id}">Lista</button></td></tr>`).join('')}
+      </tbody></table></div>
+      <p class="small muted">Para alumnos que ya están en un grupo, el precio de Academy se suma a la cuota de su grupo.</p>
+    </section>
+    <section class="card"><div class="card-h"><h3>Especializaciones</h3><button class="btn sm primary" data-act="especNueva">+ Nueva</button></div>
+      ${db.especializaciones.length ? `<table class="tbl"><thead><tr><th>Estilo</th><th class="r">Extra por mes</th><th class="r">Estudiantes</th><th></th></tr></thead><tbody>
+        ${db.especializaciones.map(e => `<tr><td>${esc(e.nombre)}</td><td class="r">+${money(e.precio)}</td><td class="r">${db.alumnos.filter(a => activo(a) && a.especIds.includes(e.id)).length}</td><td class="actions"><button class="lnk" data-act="especEditar" data-id="${e.id}">Editar</button><button class="lnk del" data-act="especBorrar" data-id="${e.id}">✕</button></td></tr>`).join('')}
+      </tbody></table>` : empty('Cargá las especializaciones (estilos) con su valor extra.')}
+    </section>
+  </div>
+  <section class="card">
+    <div class="card-h"><h3>Estudiantes <span class="muted small">(${est.length})</span></h3></div>
+    <div class="filters">${uiSearch('acQ', 'Buscar estudiante o DNI…')}</div>
+    ${est.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Estudiante</th><th>Inscripto en</th><th class="r">Cuota mensual</th><th>Inscripción</th><th>Cuota ${fmtMonthShort(mes)}</th><th></th></tr></thead><tbody>
+      ${est.map(a => { const p = pagoDe(a.id, mes); return `<tr><td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a>${descBadge(a)}</td><td>${etiquetasAlumno(a)}${a.especIds.length ? `<br><span class="small muted">Esp.: ${a.especIds.map(especialidad).filter(Boolean).map(e => esc(e.nombre)).join(', ')}</span>` : ''}</td><td class="r">${money(cuotaMes(a, mes))}</td><td>${inscEstado(a)}</td><td>${p ? badge('Pagó', 'ok') : badge(`Debe ${money(esperado(a, mes))}`, 'warn')}</td><td class="actions"><button class="btn sm primary" data-act="cobIr" data-id="${a.id}">Cobrar</button></td></tr>`; }).join('')}
+    </tbody></table></div>` : empty('No hay estudiantes en Academy.')}
+  </section>`;
+}
+function especForm(e) {
+  const nueva = !e; e = e || { nombre: '', precio: '' };
+  modal(nueva ? 'Nueva especialización' : 'Editar especialización', `<div class="fgrid">${field('Estilo', `<input name="nombre" required value="${esc(e.nombre)}">`)}${field('Valor extra por mes ($)', `<input name="precio" type="number" min="0" required value="${esc(e.precio)}">`)}</div>`, {
+    onSubmit: v => { const o = { nombre: v('nombre'), precio: +v('precio') || 0 }; if (nueva) db.especializaciones.push({ id: uid(), ...o }); else Object.assign(e, o); toast('Guardado'); }
+  });
+}
+
+/* =====================================================================
+   ALUMNOS E INSCRIPCIÓN
+   ===================================================================== */
+function alumnoFields(a = {}, mode = 'all') {
+  const gIds = a.grupoIds || [], showG = mode === 'grupo' || mode === 'all', showAc = mode !== 'sg', showSG = mode === 'sg' || mode === 'all';
+  const picks = showG ? ['elite', 'competencia', 'recreativo'].map(k => {
+    const gs = gruposOrdenados().filter(g => g.categoria === k); if (!gs.length) return '';
+    return `<div class="gpick"><div class="gpick-h">${catBadge(k)}</div>${gs.map(g => {
+      const n = integrantes(g.id).length, tiene = gIds.includes(g.id), lleno = g.cupo && n >= g.cupo && !tiene;
+      return `<label class="check ${lleno ? 'disabled' : ''}"><input type="checkbox" name="grupoIds" value="${g.id}" ${tiene ? 'checked' : ''} ${lleno ? 'disabled' : ''}><span>${esc(g.nombre)}</span><small>${n}/${g.cupo || '∞'}${lleno ? ' · completo' : ''}</small></label>`;
+    }).join('')}</div>`;
+  }).join('') : '';
+  const extras = showG ? `<div class="gpick"><div class="gpick-h"><span class="cat cat-or">Adicionales</span> <span class="small muted">para alumnos de grupo</span></div>
+      <label class="check"><input type="checkbox" name="ca" ${a.ca ? 'checked' : ''}><span>Clases abiertas</span></label>
+      <label class="check"><input type="checkbox" name="box" ${a.box ? 'checked' : ''}><span>Box de entrenamiento</span></label></div>` : '';
+  const acHtml = showAc ? `<div class="gpick"><div class="gpick-h">${catBadge('academy')}</div>
+      ${mode !== 'academy' ? `<label class="check"><input type="radio" name="acad" value="" ${!a.acad ? 'checked' : ''}><span>No hace Academy</span></label>` : ''}
+      ${gruposOrdenados('academy').map((g, i) => `<label class="check"><input type="radio" name="acad" value="${g.id}" ${a.acad === g.id || (mode === 'academy' && !a.acad && i === 0) ? 'checked' : ''}><span>${esc(g.nombre)}</span></label>`).join('')}
+      ${db.especializaciones.length ? `<div class="small muted" style="margin:6px 0 2px">Especializaciones</div>${db.especializaciones.map(e => `<label class="check"><input type="checkbox" name="especIds" value="${e.id}" ${(a.especIds || []).includes(e.id) ? 'checked' : ''}><span>${esc(e.nombre)}</span><small>+${money(e.precio)}</small></label>`).join('')}` : ''}
+    </div>` : '';
+  const sgHtml = showSG ? `<div class="gpick"><div class="gpick-h"><span class="cat cat-or">Sin grupo</span> <span class="small muted">combos semanales</span></div>
+      <label class="check"><input type="radio" name="planSG" value="" ${!a.planSG ? 'checked' : ''}><span>${mode === 'sg' ? 'Sólo clases sueltas' : 'Ninguno'}</span></label>
+      ${db.planesSG.map(p => `<label class="check"><input type="radio" name="planSG" value="${p.id}" ${a.planSG === p.id ? 'checked' : ''}><span>${esc(p.nombre)}</span><small>${money(p.precio)}/mes</small></label>`).join('')}</div>` : '';
+  const insc = a.insc || { total: '', pagos: 1 };
+  return `<input type="hidden" name="_mode" value="${mode}">
+  <div class="fgrid cols3">
+    ${field('Nombre *', `<input name="nombre" required value="${esc(a.nombre)}">`)}
+    ${field('Apellido *', `<input name="apellido" required value="${esc(a.apellido)}">`)}
+    ${field('DNI', `<input name="dni" inputmode="numeric" value="${esc(a.dni)}">`)}
+    ${field('Fecha de nacimiento', `<input name="fechaNac" type="date" value="${esc(a.fechaNac)}">`)}
+    ${field('Teléfono', `<input name="telefono" type="tel" value="${esc(a.telefono)}">`)}
+    ${field('Email', `<input name="email" type="email" value="${esc(a.email)}">`)}
+    ${field('Adulto responsable', `<input name="tutor" value="${esc(a.tutor)}" placeholder="Si es menor de edad">`)}
+    ${field('Teléfono del responsable', `<input name="telTutor" type="tel" value="${esc(a.telTutor)}">`)}
+    ${field('Fecha de inscripción *', `<input name="fechaInscripcion" type="date" required value="${esc(a.fechaInscripcion || todayISO())}">`)}
+  </div>
+  <h4 class="sub">${mode === 'grupo' ? 'Grupo y adicionales' : mode === 'academy' ? 'Academy' : mode === 'sg' ? 'Combo (sin grupo)' : 'Grupos, Academy y combos'}</h4>
+  <div class="gpicks">${picks}${extras}${acHtml}${sgHtml}</div>
+  <div class="prev" data-prev></div>
+  <h4 class="sub">Inscripción y descuento</h4>
+  <div class="fgrid cols3">
+    ${field('Valor de la inscripción ($)', `<input name="inscTotal" type="number" min="0" value="${esc(insc.total === '' ? '' : insc.total)}" placeholder="Automático">`)}
+    ${field('Forma de pago de la inscripción', select('inscPagos', [['1', 'En 1 pago'], ['2', 'En 2 pagos (cancela el mes siguiente)']], String(insc.pagos || 1)))}
+    ${field('Apto médico', select('apto', [['no', 'No presentó'], ['si', 'Presentado']], a.apto ? 'si' : 'no'))}
+    ${field('Descuento fijo en cuotas (%)', `<input name="descuento" type="number" min="0" max="100" step="0.5" value="${+a.descuento || ''}" placeholder="0">`)}
+    ${field('Motivo del descuento', `<input name="descMotivo" value="${esc(a.descMotivo)}" placeholder="Ej: hermanos, beca">`, 'span2')}
+    ${field('Observaciones', `<textarea name="notas" rows="2">${esc(a.notas)}</textarea>`, 'span3')}
+  </div>`;
+}
+function leerAlumno(fd, prev = {}) {
+  const v = k => String(fd.get(k) ?? '').trim(), mode = v('_mode') || 'all';
+  const showG = mode === 'grupo' || mode === 'all', showAc = mode !== 'sg', showSG = mode === 'sg' || mode === 'all';
+  const grupoIds = showG ? fd.getAll('grupoIds') : (prev.grupoIds || []);
+  const acad = showAc ? v('acad') : (prev.acad || '');
+  const r = {
+    nombre: v('nombre'), apellido: v('apellido'), dni: v('dni').replace(/\D/g, ''), fechaNac: v('fechaNac'),
+    telefono: v('telefono'), email: v('email'), tutor: v('tutor'), telTutor: v('telTutor'),
+    fechaInscripcion: v('fechaInscripcion') || todayISO(), grupoIds, acad,
+    especIds: acad ? (showAc ? fd.getAll('especIds') : prev.especIds || []) : [],
+    ca: showG ? fd.get('ca') === 'on' : !!prev.ca, box: showG ? fd.get('box') === 'on' : !!prev.box,
+    planSG: showSG ? v('planSG') : (prev.planSG || ''),
+    apto: v('apto') === 'si', descuento: Math.min(100, Math.max(0, +v('descuento') || 0)), descMotivo: v('descMotivo'), notas: v('notas'),
+  };
+  if (r.grupoIds.length || r.acad) r.planSG = '';
+  if (!r.grupoIds.length) { r.ca = false; r.box = false; }
+  const auto = r.grupoIds.length ? Math.max(0, ...r.grupoIds.map(grupo).filter(Boolean).map(g => +g.inscripcion || 0)) + (r.acad ? (r.grupoIds.length ? 0 : +grupo(r.acad)?.inscripcion || 0) : 0)
+    : r.acad ? +grupo(r.acad)?.inscripcion || 0 : +db.config.inscSinGrupo || 0;
+  r.insc = { total: v('inscTotal') === '' ? auto : +v('inscTotal') || 0, pagos: +v('inscPagos') || 1, previo: prev.insc?.previo || 0, previoFecha: prev.insc?.previoFecha || '' };
+  return r;
+}
+function previewAlumno(f) {
+  const box = $('[data-prev]', f); if (!box) return;
+  const a = leerAlumno(new FormData(f), {}), c = composicion(a, thisMonth());
+  box.innerHTML = c.total ? `<div class="prev-h">Cuota mensual: <strong>${money(aplicar(c.total, 0, a.descuento))}</strong> <span class="small muted">(${c.L.map(l => `${esc(l.txt)} ${money(l.monto)}`).join(' + ')})</span></div><div class="small muted">${preciosTramo(aplicar(c.total, 0, a.descuento))}</div><div class="small muted">Inscripción: ${money(a.insc.total)}${a.insc.pagos === 2 ? ` en 2 pagos de ${money(a.insc.total / 2)}` : ''}</div>`
+    : `<div class="small muted">Elegí grupo, Academy o combo para ver la cuota.${a.insc.total ? ` Inscripción: ${money(a.insc.total)}.` : ''}</div>`;
+}
+function validarAlumno(a, id) {
+  if (!a.nombre || !a.apellido) { toast('Completá nombre y apellido', 'err'); return false; }
+  if (a.dni) { const dup = db.alumnos.find(x => x.dni === a.dni && x.id !== id); if (dup && !confirm(`Ya existe un alumno con DNI ${a.dni}: ${nombreAl(dup)}.\n¿Guardar igual?`)) return false; }
+  if (!a.grupoIds.length && !a.acad && !a.planSG && !confirm('No elegiste grupo, Academy ni combo (sólo tomará clases sueltas). ¿Guardar igual?')) return false;
+  return true;
+}
+function vAlumnos() {
+  let als = [...db.alumnos];
+  if (ui.aEstado === 'activos') als = als.filter(activo); else if (ui.aEstado === 'bajas') als = als.filter(a => !activo(a));
+  if (ui.aGrupo === 'sg') als = als.filter(sinGrupo); else if (ui.aGrupo) als = als.filter(a => esMiembro(a, ui.aGrupo));
+  if (ui.aQ) { const q = norm(ui.aQ); als = als.filter(a => norm(`${a.nombre} ${a.apellido} ${a.dni} ${a.tutor}`).includes(q)); }
+  als.sort(byName);
+  const mode = ['grupo', 'academy', 'sg'].includes(ui.insTipo) ? ui.insTipo : 'grupo';
+  return `${head('Alumnos e inscripción', 'Grupos, Academy y alumnos sin grupo (combos)', `<button class="btn" data-act="csvAlumnos">Exportar listado (CSV)</button>`)}
+  <form class="card" data-form="inscribir" novalidate>
+    <div class="card-h"><h3>Nueva inscripción</h3>${chipsUi('insTipo', [['grupo', 'Alumno de grupo'], ['academy', 'Academy'], ['sg', 'Sin grupo (combos)']], 'margin:0')}</div>
+    ${alumnoFields({}, mode)}
+    <div class="form-foot"><label class="field chk" style="padding:0;margin-right:auto"><input type="checkbox" name="cobrarYa" checked> Ir a cobrar la inscripción al guardar</label><button type="reset" class="btn ghost">Limpiar</button><button type="submit" class="btn primary">Inscribir</button></div>
+  </form>
+  <section class="card">
+    <div class="card-h"><h3>Alumnos <span class="muted small">(${als.length})</span></h3></div>
+    <div class="filters">
+      ${uiSearch('aQ', 'Buscar por nombre, DNI o responsable…')}
+      ${uiSelect('aGrupo', [...grupoOpts(), ['sg', 'Sin grupo (combos / sueltas)']], 'Todos')}
+      ${uiSelect('aEstado', [['activos', 'Activos'], ['bajas', 'Dados de baja'], ['todos', 'Todos']], null)}
+    </div>
+    ${als.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Alumno</th><th>DNI</th><th>Edad</th><th>Inscripto en</th><th>Contacto</th><th class="r">Cuota</th><th>Inscripción</th><th>Estado</th><th></th></tr></thead><tbody>
+      ${als.map(a => `<tr class="${activo(a) ? '' : 'row-off'}">
+        <td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a>${descBadge(a)}</td><td>${esc(a.dni || '—')}</td><td>${edad(a.fechaNac)}</td>
+        <td>${etiquetasAlumno(a)}</td><td class="small">${esc(a.telefono || a.telTutor || '—')}${a.tutor ? `<br><span class="muted">${esc(a.tutor)}</span>` : ''}</td>
+        <td class="r">${money(aplicar(cuotaMes(a, thisMonth()), 0, a.descuento))}</td><td>${inscEstado(a)}</td><td>${activo(a) ? deudaBadge(a) : badge('Baja')}</td>
+        <td class="actions">${activo(a) ? `<button class="btn sm primary" data-act="cobIr" data-id="${a.id}">Cobrar</button>` : ''}<button class="lnk" data-act="alumnoEditar" data-id="${a.id}">Editar</button>${activo(a) ? `<button class="lnk del" data-act="alumnoBaja" data-id="${a.id}">Baja</button>` : `<button class="lnk" data-act="alumnoAlta" data-id="${a.id}">Reactivar</button>`}</td>
+      </tr>`).join('')}
+    </tbody></table></div>` : empty('No hay alumnos que coincidan.')}
+  </section>`;
+}
+function registrarCambioGrupos(a, antes) {
+  const quitados = antes.filter(id => !a.grupoIds.includes(id) && a.acad !== id), agregados = [...a.grupoIds, a.acad].filter(id => id && !antes.includes(id));
+  if (quitados.length || agregados.length) db.cambios.push({ id: uid(), alumnoId: a.id, fecha: todayISO(), quitados, agregados });
+}
+function alumnoForm(a) {
+  modal(`Editar · ${nombreAl(a)}`, alumnoFields(a, 'all'), {
+    wide: true, onInput: f => previewAlumno(f),
+    onSubmit: (v, fd) => {
+      const n = leerAlumno(fd, a); if (!validarAlumno(n, a.id)) return false;
+      const antes = [...a.grupoIds, a.acad].filter(Boolean);
+      Object.assign(a, n); registrarCambioGrupos(a, antes); toast('Datos actualizados');
+    }
+  });
+}
+function fichaAlumno(aid) {
+  const a = alumno(aid); if (!a) return;
+  const cur = thisMonth(), ins = (a.fechaInscripcion || cur).slice(0, 7);
+  let desde = addMonth(cur, -11); if (ins > desde) desde = ins;
+  const meses = monthsBetween(desde, addMonth(cur, 2)), deuda = deudaAlumno(a), i = inscInfo(a), comp = composicion(a, cur);
+  const movs = db.movs.filter(m => m.alumnoId === aid).sort((x, y) => y.ts.localeCompare(x.ts));
+  const grid = `<div class="hist"><table class="tbl hist-t"><thead><tr>${meses.map(m => `<th class="c">${fmtMonthShort(m)}</th>`).join('')}</tr></thead><tbody><tr>${meses.map(m => {
+    const p = pagoDe(aid, m);
+    if (p) return `<td class="c"><span class="cell ${p.historico ? 'hist' : 'ok'}" title="${esc(detallePago(p).replace(/<[^>]+>/g, ''))} · ${money(p.monto)}">✓</span></td>`;
+    const debe = m <= cur && m >= db.config.inicioControl && enMes(a, m) && cuotaMes(a, m) > 0;
+    return `<td class="c"><span class="cell ${debe ? 'due' : 'na'}" title="${debe ? 'Adeuda ' + money(esperado(a, m)) : ''}">${debe ? '!' : ''}</span></td>`;
+  }).join('')}</tr></tbody></table></div><p class="small muted">✓ verde: cobrado en caja · ✓ gris: pago anterior · ! adeudada</p>`;
+  modal(nombreAl(a), `
+    <dl class="dl">
+      <div><dt>DNI</dt><dd>${esc(a.dni || '—')}</dd></div>
+      <div><dt>Edad</dt><dd>${a.fechaNac ? `${edad(a.fechaNac)} años` : '—'}</dd></div>
+      <div><dt>Teléfono</dt><dd>${esc(a.telefono || '—')}</dd></div>
+      <div><dt>Responsable</dt><dd>${esc(a.tutor || '—')}${a.telTutor ? ' · ' + esc(a.telTutor) : ''}</dd></div>
+      <div><dt>Inscripto</dt><dd>${fmtDate(a.fechaInscripcion)}${a.fechaBaja ? ` · <span style="color:var(--err)">Baja ${fmtDate(a.fechaBaja)}${a.motivoBaja ? ' (' + esc(a.motivoBaja) + ')' : ''}</span>` : ''}</dd></div>
+      <div><dt>Apto médico</dt><dd>${a.apto ? badge('Presentado', 'ok') : badge('No presentó', 'err')}</dd></div>
+      <div style="grid-column:span 2"><dt>Inscripto en</dt><dd>${etiquetasAlumno(a)}</dd></div>
+    </dl>
+    <h4 class="sub">Cuota mensual ${comp.total ? money(aplicar(comp.total, 0, a.descuento)) : ''}${+a.descuento ? ` <span class="small muted">(con ${a.descuento}% de descuento: ${esc(a.descMotivo)})</span>` : ''}</h4>
+    ${comp.L.length ? `<p class="small muted" style="margin:0 0 6px">${comp.L.map(l => `${esc(l.txt)} ${money(l.monto)}`).join(' + ')}</p><p class="small muted" style="margin:0 0 10px">${preciosTramo(aplicar(comp.total, 0, a.descuento))}</p>` : ''}
+    <h4 class="sub">Inscripción ${inscEstado(a)}</h4>
+    <p class="small muted" style="margin:0">Total ${money(i.total)} · ${+a.insc.pagos === 2 ? 'en 2 pagos' : 'en 1 pago'}${i.pagos.length ? ' · Pagos: ' + i.pagos.map(p => `${fmtDate(p.fecha)} ${money(p.monto)} (${p.medio})`).join(', ') : ''}${+a.insc.previo ? ` · Pago anterior: ${money(a.insc.previo)}` : ''}</p>
+    <h4 class="sub">Cuotas ${activo(a) ? (deuda.length ? badge(`Debe ${deuda.length} · ${money(sum(deuda, d => d.monto))}`, 'err') : badge('Al día', 'ok')) : ''}</h4>
+    ${grid}
+    ${movs.length ? `<h4 class="sub">Pagos registrados en caja</h4><table class="tbl"><thead><tr><th>Fecha</th><th>Detalle</th><th>Medio</th><th>Atendió</th><th class="r">Monto</th></tr></thead><tbody>
+      ${movs.map(m => `<tr class="${m.anulado ? 'anul' : ''}"><td>${fmtDate(m.dia)} ${m.hora}</td><td>${esc(m.concepto)}</td><td>${medioBadge(m.medio)} <span class="small">${esc(compTxt(m))}</span></td><td>${esc(m.recep)}</td><td class="r">${money(m.monto)}</td></tr>`).join('')}
+    </tbody></table>` : ''}
+    <div class="modal-actions"><button type="button" class="btn" data-act="alumnoEditar" data-id="${a.id}">Editar datos</button>${activo(a) ? `<button type="button" class="btn primary" data-act="cobIr" data-id="${a.id}">Cobrar</button>` : ''}</div>`, { wide: true });
+}
+
+/* =====================================================================
+   CUOTAS (estado) y PONERSE AL DÍA
+   ===================================================================== */
+function filtrarCuotas(mes) {
+  let cs = cuotasDelMes(mes, ui.cTipo);
+  if (ui.cGrupo) cs = cs.filter(c => esMiembro(c.a, ui.cGrupo));
+  if (ui.cEstado) cs = cs.filter(c => ui.cEstado === 'pagado' ? c.pago : !c.pago);
+  if (ui.cQ) { const q = norm(ui.cQ); cs = cs.filter(c => norm(`${c.a.nombre} ${c.a.apellido} ${c.a.dni}`).includes(q)); }
+  return cs.sort((x, y) => byName(x.a, y.a));
+}
+function vCuotas() {
+  const mes = ui.mes, cs = filtrarCuotas(mes), pag = cs.filter(c => c.pago), pend = cs.filter(c => !c.pago);
+  return `${head('Cuotas', `Quién pagó y quién no · ${fmtMonth(mes)}`, `${monthNav('mes')}<a class="btn" href="#aldia">Ponerse al día</a><button class="btn" data-act="csvCuotas">Exportar (CSV)</button>`)}
+  ${chipsUi('cTipo', [['', 'Todos'], ['school', 'Grupos'], ['academy', 'Academy'], ['sg', 'Sin grupo']])}
+  <div class="kpis">
+    ${kpi('Pagaron', `${pag.length}`, money(sum(pag, c => c.monto)), 'ok')}
+    ${kpi('No pagaron', `${pend.length}`, `${money(sum(pend, c => c.monto))} si pagan hoy`, pend.length ? 'warn' : '')}
+    ${kpi('Cumplimiento', (cs.length ? Math.round(pag.length / cs.length * 100) : 0) + '%', `${cs.length} cuota(s)`, 'acc')}
+    ${mes === thisMonth() ? kpi('Precio de hoy', tramoDe(mes).label.split(' (')[0], tramoDe(mes).pct ? pctTxt(tramoDe(mes).pct) + ' sobre la cuota' : 'cuota normal') : ''}
+  </div>
+  <section class="card">
+    <div class="filters">${uiSearch('cQ', 'Buscar alumno o DNI…')}${uiSelect('cGrupo', grupoOpts(), 'Todos los grupos')}${uiSelect('cEstado', [['pendiente', 'No pagaron'], ['pagado', 'Pagaron']], 'Todos')}</div>
+    ${cs.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Alumno</th><th>Inscripto en</th><th class="r">Monto</th><th>Estado</th><th>Detalle</th><th></th></tr></thead><tbody>
+      ${cs.map(({ a, pago, monto }) => `<tr class="${activo(a) ? '' : 'row-off'}"><td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a>${descBadge(a)}</td><td>${etiquetasAlumno(a)}</td><td class="r"><strong>${money(monto)}</strong></td>
+        <td>${pago ? badge(pago.historico ? 'Pagó (anterior)' : 'Pagó', 'ok') : thisMonth() > mes ? badge('Atrasada', 'err') : badge('Pendiente', 'warn')}</td>
+        <td class="small">${pago ? detallePago(pago) : esc(tramoDe(mes).label)}</td>
+        <td class="actions">${pago ? '' : `<button class="btn sm primary" data-act="cobIr" data-id="${a.id}">Cobrar</button>`}</td></tr>`).join('')}
+    </tbody></table></div>` : empty(db.alumnos.length ? 'No hay cuotas que coincidan.' : 'Todavía no hay alumnos.')}
+  </section>`;
+}
+function vAlDia() {
+  const opciones = [...grupoOpts(), ['sg', 'Sin grupo (combos)']];
+  if (!opciones.some(o => o[0] === ui.adG)) ui.adG = opciones[0]?.[0] || '';
+  const cur = thisMonth(), meses = monthsBetween(ui.adDesde, cur);
+  const als = db.alumnos.filter(a => activo(a) && (ui.adG === 'sg' ? sinGrupo(a) && a.planSG : esMiembro(a, ui.adG))).sort(byName);
+  const cell = (a, m) => {
+    const p = pagoDe(a.id, m), d = `data-aid="${a.id}" data-mes="${m}"`;
+    if (p) return p.historico ? `<button class="cell hist" data-act="histToggle" ${d} title="Pago anterior · clic para desmarcar">✓</button>` : `<span class="cell ok" title="Cobrado en caja el ${fmtDate(p.fecha)}">✓</span>`;
+    if (cuotaMes(a, m) <= 0) return `<span class="cell na">·</span>`;
+    if ((a.fechaInscripcion || '').slice(0, 7) > m) return `<span class="cell na" title="Todavía no estaba inscripto">–</span>`;
+    return `<button class="cell ${m >= db.config.inicioControl ? 'due' : 'empty'}" data-act="histToggle" ${d} title="Clic para marcar como pagada"></button>`;
+  };
+  return `${head('Ponerse al día', 'Marcá lo que ya se pagó antes de usar el sistema')}
+  <div class="banner info"><span><strong>Esto no suma a la caja.</strong> Sólo deja registrado quién ya pagó. Los cobros nuevos se hacen desde <a href="#cobrar">Cobrar</a>.</span></div>
+  <section class="card">
+    <div class="filters">
+      ${field('Grupo', uiSelect('adG', opciones, null))}
+      ${field('Mostrar desde', `<input type="month" id="f-adDesde" data-ch="ui" data-key="adDesde" value="${ui.adDesde}">`)}
+      ${field('Se considera deuda desde', `<input type="month" value="${db.config.inicioControl}" data-ch="config" data-key="inicioControl">`)}
+    </div>
+    <p class="small muted">Clic en un casillero para marcar o desmarcar. Rojo: cuenta como deuda · blanco: antes del inicio del control · ✓ gris: pago anterior · ✓ verde: cobrado en caja.</p>
+    ${als.length ? `<div class="hist"><table class="tbl hist-t"><thead><tr><th>Alumno</th>${meses.map(m => `<th class="c">${fmtMonthShort(m)}<br><button class="lnk small" data-act="histCol" data-mes="${m}" title="Marcar a todos como pagado">todos</button></th>`).join('')}<th class="c">Inscripción</th></tr></thead><tbody>
+      ${als.map(a => { const i = inscInfo(a); return `<tr><td style="white-space:nowrap"><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a></td>${meses.map(m => `<td class="c">${cell(a, m)}</td>`).join('')}
+        <td class="c" style="white-space:nowrap">${!i.total ? '<span class="muted small">—</span>' : i.saldo === 0 ? (+a.insc.previo ? `<button class="cell hist" data-act="inscPrev" data-id="${a.id}" data-v="0" title="Clic para desmarcar">✓</button>` : '<span class="cell ok">✓</span>') : `${+a.insc.pagos === 2 && !i.pagado ? `<button class="btn sm" data-act="inscPrev" data-id="${a.id}" data-v="mitad">Pagó el 1ro</button> ` : ''}<button class="btn sm" data-act="inscPrev" data-id="${a.id}" data-v="todo">Pagó todo</button>`}</td></tr>`; }).join('')}
+    </tbody></table></div>` : empty('No hay alumnos activos acá.')}
+  </section>`;
+}
+
+/* =====================================================================
+   PRECIOS POR MES, AUMENTOS, PLANES
+   ===================================================================== */
+function preciosForm(gid) {
+  const g = grupo(gid); if (!g) return;
+  const ps = [...(g.precios || [])].map((p, i) => ({ ...p, i })).sort((a, b) => a.mes.localeCompare(b.mes)), cur = thisMonth();
+  modal(`Precios por mes · ${g.nombre}`, `
+    <p class="muted" style="margin-top:0">Cuota base: <strong>${money(g.cuota)}</strong>. Un cambio rige <strong>desde</strong> un mes en adelante o <strong>sólo ese mes</strong> ($0 = mes sin cobro).</p>
+    <div class="strip">${monthsBetween(addMonth(cur, -2), addMonth(cur, 9)).map(m => `<div class="${m === cur ? 'hl' : ''}"><span>${fmtMonthShort(m)}</span><strong>${sinCobro(g, m) ? '—' : money(cuotaDe(g, m))}</strong></div>`).join('')}</div>
+    ${ps.length ? `<table class="tbl"><thead><tr><th>Mes</th><th>Tipo</th><th class="r">Monto</th><th></th></tr></thead><tbody>${ps.map(p => `<tr><td>${fmtMonth(p.mes)}</td><td>${p.soloMes ? badge('Sólo ese mes', 'brand') : badge('Desde ese mes')}</td><td class="r">${+p.monto ? money(p.monto) : 'Sin cobro'}</td><td class="actions"><button type="button" class="lnk del" data-act="precioBorrar" data-gid="${g.id}" data-i="${p.i}">Quitar</button></td></tr>`).join('')}</tbody></table>` : ''}
+    <h4 class="sub">Agregar cambio de precio</h4>
+    <div class="fgrid cols3">${field('Mes', `<input name="mes" type="month" required value="${addMonth(cur, 1)}">`)}${field('Monto ($)', `<input name="monto" type="number" min="0" required>`)}${field('Tipo', select('tipo', [['desde', 'Desde ese mes'], ['solo', 'Sólo ese mes']], 'desde'))}</div>`, {
+    submit: 'Agregar', cancel: 'Cerrar', wide: true, after: () => preciosForm(gid),
+    onSubmit: v => { const solo = v('tipo') === 'solo'; g.precios = (g.precios || []).filter(p => !(p.mes === v('mes') && !!p.soloMes === solo)); g.precios.push({ mes: v('mes'), monto: +v('monto') || 0, soloMes: solo }); toast('Precio agregado'); }
+  });
+}
+function aumentoForm() {
+  modal('Aplicar aumento por porcentaje', `<div class="fgrid">
+    ${field('Aplicar a', select('alc', [['all', 'Todos los grupos y Academy'], ['school', 'Sólo grupos'], ['academy', 'Sólo Academy']], 'all'), 'span2')}
+    ${field('Aumento (%)', `<input name="p" type="number" step="0.5" required>`)}
+    ${field('A partir de', `<input name="mes" type="month" required value="${addMonth(thisMonth(), 1)}">`)}
+    ${field('Redondear a', select('red', [['1', 'Sin redondeo'], ['100', '$100'], ['500', '$500'], ['1000', '$1.000']], '100'))}
+    <label class="field chk spanall"><input type="checkbox" name="otros"> Aumentar también adicionales, combos, especializaciones y clase suelta</label>
+  </div>`, {
+    submit: 'Aplicar aumento',
+    onSubmit: (v, fd) => {
+      const p = +v('p'), red = +v('red') || 1, mes = v('mes'), alc = v('alc'), up = x => Math.round((+x || 0) * (1 + p / 100) / red) * red;
+      if (!p) { toast('Indicá el porcentaje', 'err'); return false; }
+      const gs = db.grupos.filter(g => alc === 'all' || (alc === 'academy') === (g.categoria === 'academy'));
+      for (const g of gs) { g.precios = (g.precios || []).filter(q => !(q.mes === mes && !q.soloMes)); g.precios.push({ mes, monto: up(cuotaDe(g, mes)), soloMes: false }); if (g.categoria === 'academy') { g.precioGrupo = up(g.precioGrupo); g.precioGrupoCA = up(g.precioGrupoCA); } }
+      if (fd.get('otros')) { const C = db.config.combos; C.ca = up(C.ca); C.box = up(C.box); C.boxca = up(C.boxca); db.config.claseSuelta = up(db.config.claseSuelta); db.planesSG.forEach(x => x.precio = up(x.precio)); db.especializaciones.forEach(e => e.precio = up(e.precio)); }
+      toast(`Aumento de ${p}% aplicado`);
+    }
+  });
+}
+function planForm(p) {
+  const nuevo = !p; p = p || { nombre: '', meses: 3, modo: 'porcentaje', valor: '' };
+  modal(nuevo ? 'Nuevo plan de varios meses' : 'Editar plan', `<div class="fgrid">
+    ${field('Nombre', `<input name="nombre" required value="${esc(p.nombre)}" placeholder="Ej: Trimestral">`)}
+    ${field('Meses seguidos', `<input name="meses" type="number" min="2" max="12" required value="${p.meses}">`)}
+    ${field('Beneficio', select('modo', [['porcentaje', 'Porcentaje de descuento'], ['precio', 'Precio total fijo']], p.modo))}
+    ${field('Valor (% o $ total)', `<input name="valor" type="number" min="0" step="0.5" required value="${esc(p.valor)}">`)}
+  </div>`, {
+    onSubmit: v => { const o = { nombre: v('nombre'), meses: Math.max(2, +v('meses') || 3), modo: v('modo'), valor: +v('valor') || 0 }; if (nuevo) db.planes.push({ id: uid(), ...o }); else Object.assign(p, o); toast('Plan guardado'); }
+  });
+}
+
+/* =====================================================================
+   CLASES ABIERTAS Y BOX DE ENTRENAMIENTO
+   ===================================================================== */
+const asistDe = (hid, fecha) => db.asist.filter(x => x.horarioId === hid && x.fecha === fecha);
+function modoAsist(a, h) {
+  if (!a || !activo(a)) return null;
+  if (sinGrupo(a) && planSG(a.planSG)) return 'plan';
+  if (h.tipo === 'ca' && a.ca && !sinGrupo(a)) return 'ca';
+  if (h.tipo === 'box' && a.box && !sinGrupo(a)) return 'box';
+  return null;
+}
+const MODO_TXT = { ca: 'Clases abiertas (mensual)', box: 'Box (mensual)', plan: 'Combo', suelta: 'Clase suelta' };
+function vClases() {
+  const tab = ui.clTab === 'horarios' ? 'horarios' : 'asist';
+  const header = head('Clases abiertas y box de entrenamiento', 'Horarios, listas de asistencia y clases sueltas', `<button class="btn" data-act="csvAsistMes">Exportar asistencia del mes (CSV)</button><button class="btn primary" data-act="horarioNuevo">+ Nueva clase en el horario</button>`);
+  const tabs = chipsUi('clTab', [['asist', 'Asistencia'], ['horarios', 'Horarios']]);
+  if (tab === 'horarios') {
+    const dias = [1, 2, 3, 4, 5, 6, 0].filter(d => db.horarios.some(h => h.dia === d));
+    return `${header}${tabs}${db.horarios.length ? dias.map(d => `<section class="card"><div class="card-h"><h3>${DIAS[d]}</h3></div><table class="tbl"><thead><tr><th>Hora</th><th>Clase</th><th>Profesor/a</th><th>Tipo</th><th class="r">Mín.</th><th class="r">Máx.</th><th></th></tr></thead><tbody>
+      ${db.horarios.filter(h => h.dia === d).sort((x, y) => x.hora.localeCompare(y.hora)).map(h => `<tr><td><strong>${esc(h.hora)} hs</strong></td><td>${esc(h.estilo)}</td><td>${esc(h.profesor)}</td><td>${badge(TIPOS_H[h.tipo], h.tipo === 'box' ? 'mp' : 'brand')}</td><td class="r">${h.min}</td><td class="r">${h.max}</td><td class="actions"><button class="lnk" data-act="horarioEditar" data-id="${h.id}">Editar</button><button class="lnk del" data-act="horarioBorrar" data-id="${h.id}">✕</button></td></tr>`).join('')}
+      </tbody></table></section>`).join('') : empty('Cargá las clases del horario (día, hora, estilo y profesor) con “+ Nueva clase en el horario”.')}`;
+  }
+  const f = ui.asFecha || todayISO(), dow = diaSemana(f);
+  const hs = db.horarios.filter(h => h.dia === dow).sort((x, y) => x.hora.localeCompare(y.hora));
+  const tot = sum(hs, h => asistDe(h.id, f).length);
+  return `${header}${tabs}
+  <div class="filters"><div class="monthnav"><button class="btn sm" data-act="diaNav" data-n="-1">‹</button><input type="date" id="f-asFecha" data-ch="ui" data-key="asFecha" value="${f}"><button class="btn sm" data-act="diaNav" data-n="1">›</button></div><strong style="font-size:16px">${DIAS[dow]} ${fmtDate(f)}</strong>${f !== todayISO() ? `<button class="btn sm" data-act="setui" data-key="asFecha" data-val="${todayISO()}">Hoy</button>` : ''}
+    <span class="small muted" style="margin-left:auto">${hs.length} clase(s) · ${tot} asistente(s) · Clase suelta: ${money(db.config.claseSuelta)}</span></div>
+  <datalist id="dl-as">${db.alumnos.filter(activo).sort(byName).map(a => `<option value="${esc(nombreCompleto(a))}">`).join('')}</datalist>
+  ${hs.length ? `<div class="clases">${hs.map(h => {
+    const L = asistDe(h.id, f), n = L.length;
+    const est = n >= h.max ? badge('Completa', 'err') : n >= h.min ? badge('Se dicta', 'ok') : badge(`Faltan ${h.min - n} para el mínimo`, 'warn');
+    return `<section class="card clase">
+      <div class="clase-h"><div>${badge(TIPOS_H[h.tipo], h.tipo === 'box' ? 'mp' : 'brand')}<h3>${esc(h.estilo)}</h3><p class="small muted">${esc(h.hora)} hs${h.profesor ? ' · ' + esc(h.profesor) : ''}</p></div><div class="clase-n"><strong>${n}</strong><span>/ ${h.max}</span>${est}</div></div>
+      ${barra(n, h.max)}
+      <ol class="asist">${L.map(x => `<li><span>${x.alumnoId && alumno(x.alumnoId) ? `<a href="#" data-act="ficha" data-id="${x.alumnoId}">${esc(x.nombre)}</a>` : esc(x.nombre)}</span><span class="tag ${x.modo === 'suelta' ? 'tag-or' : ''}">${esc(x.modo === 'plan' ? (planSG(alumno(x.alumnoId)?.planSG)?.nombre || 'Combo') : MODO_TXT[x.modo])}</span><button class="lnk del" data-act="asistQuitar" data-id="${x.id}" title="Quitar">✕</button></li>`).join('') || '<li class="muted small">Todavía nadie.</li>'}</ol>
+      ${n < h.max ? `<form data-form="asist" class="asist-add" novalidate><input type="hidden" name="h" value="${h.id}"><input name="nombre" list="dl-as" placeholder="Nombre y apellido" autocomplete="off" required><button class="btn sm primary">Agregar</button></form>` : '<p class="small muted">Cupo completo.</p>'}
+      <button class="lnk" data-act="imprimirClase" data-id="${h.id}">Imprimir lista</button>
+    </section>`;
+  }).join('')}</div>` : empty(`No hay clases cargadas para los ${DIAS[dow].toLowerCase()}. Agregalas en la pestaña “Horarios”.`)}
+  <p class="small muted">Si la persona tiene clases abiertas o box incluidos en su cuota, o un combo, se anota directamente. Si no, se le cobra la clase suelta.</p>`;
+}
+function horarioForm(h) {
+  const nuevo = !h; h = h || { tipo: 'ca', dia: diaSemana(ui.asFecha || todayISO()) || 1, hora: '18:00', estilo: '', profesor: '', min: db.config.minClase, max: db.config.maxClase };
+  modal(nuevo ? 'Nueva clase en el horario' : 'Editar clase', `<div class="fgrid">
+    ${field('Tipo', select('tipo', Object.entries(TIPOS_H), h.tipo))}
+    ${field('Día', select('dia', [1, 2, 3, 4, 5, 6, 0].map(d => [d, DIAS[d]]), h.dia))}
+    ${field('Hora', `<input name="hora" type="time" required value="${esc(h.hora)}">`)}
+    ${field('Estilo / clase', `<input name="estilo" required value="${esc(h.estilo)}" placeholder="Ej: House inicial">`)}
+    ${field('Profesor/a', `<input name="profesor" value="${esc(h.profesor)}">`, 'span2')}
+    ${field('Mínimo para que se dicte', `<input name="min" type="number" min="0" value="${h.min}">`)}
+    ${field('Máximo (comodidad del salón)', `<input name="max" type="number" min="1" value="${h.max}">`)}
+  </div>`, {
+    onSubmit: v => { const o = { tipo: v('tipo'), dia: +v('dia'), hora: v('hora'), estilo: v('estilo'), profesor: v('profesor'), min: +v('min') || 0, max: +v('max') || db.config.maxClase }; if (nuevo) db.horarios.push({ id: uid(), ...o }); else Object.assign(h, o); toast('Guardado'); }
+  });
+}
+function agregarAsistente(hid, nombre) {
+  const h = horario(hid), f = ui.asFecha || todayISO(); if (!h || !nombre.trim()) return;
+  const L = asistDe(hid, f);
+  if (L.length >= h.max) { toast(`Cupo máximo (${h.max}) completo`, 'err'); return; }
+  const a = buscarAlumno(nombre), nom = a ? nombreCompleto(a) : nombre.trim();
+  if (L.some(x => (a && x.alumnoId === a.id) || norm(x.nombre) === norm(nom))) { toast('Ya está en la lista', 'err'); return; }
+  let modo = modoAsist(a, h);
+  if (modo === 'plan') {
+    const p = planSG(a.planSG), lun = lunesDe(f), dom = addDays(lun, 6);
+    const usadas = db.asist.filter(x => x.alumnoId === a.id && x.modo === 'plan' && x.fecha >= lun && x.fecha <= dom).length;
+    if (p.veces && usadas >= p.veces) { if (!confirm(`${nom} ya usó ${usadas} de ${p.veces} clase(s) de su combo esta semana.\n¿Cobrarle esta como clase suelta?`)) return; modo = null; }
+  }
+  if (modo) { db.asist.push({ id: uid(), horarioId: hid, fecha: f, alumnoId: a.id, nombre: nom, modo, movId: null }); save(); render(); setTimeout(() => $(`form[data-form=asist] input[value="${hid}"]`)?.form.elements.nombre.focus(), 0); return; }
+  const precio = +db.config.claseSuelta;
+  if (!precio) { toast('Cargá el precio de la clase suelta en Configuración', 'err'); return; }
+  cobroModal({
+    titulo: 'Cobrar clase suelta', area: 'clase', concepto: `Clase suelta ${h.estilo} ${DIAS[h.dia]} ${fmtDate(f)}`, persona: nom, alumnoId: a?.id || null,
+    items: [{ tipo: 'clase', txt: `Clase suelta · ${h.estilo} (${h.hora} hs)`, monto: precio }], total: precio, editable: true, medios: M_BASIC,
+    apply: mov => db.asist.push({ id: uid(), horarioId: hid, fecha: f, alumnoId: a?.id || null, nombre: nom, modo: 'suelta', movId: mov.id })
+  });
+}
+
+/* =====================================================================
+   TALLERES Y WORKSHOPS
+   ===================================================================== */
+const insDeTaller = tid => db.tallerIns.filter(i => i.tallerId === tid);
+const pagadoIns = i => ix().taller[i.id] || 0;
+const saldoIns = i => Math.max(0, (+i.precio || 0) - pagadoIns(i));
+function vTalleres() {
+  const ts = [...db.talleres].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  if (!ui.tSel || !taller(ui.tSel)) ui.tSel = ts[0]?.id || null;
+  const header = head('Talleres y workshops', 'Inscripción y cobro', `<button class="btn primary" data-act="tallerNuevo">+ Nuevo taller / workshop</button>`);
+  if (!ts.length) return header + empty('Todavía no hay talleres ni workshops.');
+  const t = taller(ui.tSel), ins = insDeTaller(t.id).sort((a, b) => a.persona.localeCompare(b.persona, 'es'));
+  return `${header}
+  <div class="chips">${ts.map(x => `<button class="chip ${x.id === t.id ? 'on' : ''}" data-act="setui" data-key="tSel" data-val="${x.id}">${esc(x.tipo)}: ${esc(x.nombre)} <span>${fmtDate(x.fecha)}</span></button>`).join('')}</div>
+  <section class="card">
+    <div class="card-h"><div><h3>${badge(esc(t.tipo), 'brand')} ${esc(t.nombre)}</h3><p class="small muted" style="margin:3px 0 0">${fmtDate(t.fecha)}${t.hora ? ' · ' + esc(t.hora) : ''}${t.profesor ? ' · ' + esc(t.profesor) : ''} · ${money(t.precio)}</p></div>
+      <div class="vhead-actions"><button class="btn sm" data-act="tallerEditar" data-id="${t.id}">Editar</button><button class="btn sm danger" data-act="tallerBorrar" data-id="${t.id}">Eliminar</button></div></div>
+    <div class="kpis" style="margin:0">${kpi('Inscriptos', `${ins.length}${t.cupo ? ' / ' + t.cupo : ''}`, '', 'acc')}${kpi('Cobrado', money(sum(ins, pagadoIns)), '', 'ok')}${kpi('Falta cobrar', money(sum(ins, saldoIns)), `${ins.filter(i => saldoIns(i) > 0).length} persona(s)`, sum(ins, saldoIns) ? 'warn' : '')}</div>
+  </section>
+  <section class="card">
+    <div class="card-h"><h3>Inscriptos</h3><div class="vhead-actions"><button class="btn sm" data-act="imprimirTaller" data-id="${t.id}">Imprimir lista</button><button class="btn sm primary" data-act="tallerInscribir" data-id="${t.id}" ${t.cupo && ins.length >= t.cupo ? 'disabled' : ''}>+ Inscribir persona</button></div></div>
+    ${ins.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Persona</th><th>Teléfono</th><th class="r">Precio</th><th class="r">Pagado</th><th>Estado</th><th></th></tr></thead><tbody>
+      ${ins.map(i => `<tr><td>${esc(i.persona)}</td><td>${esc(i.telefono || '—')}</td><td class="r">${money(i.precio)}</td><td class="r">${money(pagadoIns(i))}</td><td>${saldoIns(i) === 0 ? badge('Pagado', 'ok') : pagadoIns(i) ? badge(`Debe ${money(saldoIns(i))}`, 'warn') : badge('No pagó', 'err')}</td>
+        <td class="actions">${saldoIns(i) > 0 ? `<button class="btn sm primary" data-act="tallerCobrar" data-id="${i.id}">Cobrar</button>` : ''}<button class="lnk del" data-act="tallerQuitar" data-id="${i.id}">Quitar</button></td></tr>`).join('')}
+    </tbody></table></div>` : empty('Todavía no hay inscriptos.')}
+  </section>`;
+}
+function tallerForm(t) {
+  const nuevo = !t; t = t || { tipo: 'Taller', nombre: '', fecha: todayISO(), hora: '', precio: '', cupo: '', profesor: '' };
+  modal(nuevo ? 'Nuevo taller o workshop' : 'Editar', `<div class="fgrid">
+    ${field('Tipo', select('tipo', [['Taller', 'Taller'], ['Workshop', 'Workshop']], t.tipo))}${field('Nombre', `<input name="nombre" required value="${esc(t.nombre)}">`)}
+    ${field('Fecha', `<input name="fecha" type="date" required value="${esc(t.fecha)}">`)}${field('Horario', `<input name="hora" value="${esc(t.hora)}">`)}
+    ${field('Precio ($)', `<input name="precio" type="number" min="0" required value="${esc(t.precio)}">`)}${field('Cupo', `<input name="cupo" type="number" min="0" value="${esc(t.cupo || '')}" placeholder="Sin límite">`)}
+    ${field('Profesor/a', `<input name="profesor" value="${esc(t.profesor)}">`, 'span2')}
+  </div>`, {
+    onSubmit: v => { const o = { tipo: v('tipo'), nombre: v('nombre'), fecha: v('fecha'), hora: v('hora'), precio: +v('precio') || 0, cupo: +v('cupo') || 0, profesor: v('profesor') }; if (nuevo) { const n = { id: uid(), ...o }; db.talleres.push(n); ui.tSel = n.id; } else Object.assign(t, o); toast('Guardado'); }
+  });
+}
+function tallerInsForm(tid) {
+  const t = taller(tid); if (!t) return;
+  let nuevoId = null, cobrar = false;
+  modal(`Inscribir · ${t.nombre}`, `<div class="fgrid">
+    ${field('Nombre y apellido', `<input name="persona" required list="dl-al" autocomplete="off">`, 'span2')}${field('Teléfono', `<input name="telefono" type="tel">`)}${field('Precio ($)', `<input name="precio" type="number" min="0" value="${t.precio}">`)}
+    <label class="field chk spanall"><input type="checkbox" name="cobrar" checked> Cobrar ahora</label>
+  </div><datalist id="dl-al">${db.alumnos.filter(activo).sort(byName).map(a => `<option value="${esc(nombreCompleto(a))}">`).join('')}</datalist>`, {
+    submit: 'Inscribir',
+    onSubmit: (v, fd) => { const al = buscarAlumno(v('persona')); const i = { id: uid(), tallerId: tid, persona: v('persona'), alumnoId: al?.id || null, telefono: v('telefono') || al?.telefono || '', precio: +v('precio') || 0 }; db.tallerIns.push(i); nuevoId = i.id; cobrar = !!fd.get('cobrar') && i.precio > 0; toast('Inscripto'); },
+    after: () => { if (cobrar) cobrarTaller(nuevoId); }
+  });
+}
+function cobrarTaller(insId) {
+  const i = db.tallerIns.find(x => x.id === insId), t = i && taller(i.tallerId); if (!t) return;
+  const s = saldoIns(i); if (s <= 0) return;
+  cobroModal({ area: 'taller', concepto: `${t.tipo}: ${t.nombre}`, persona: i.persona, alumnoId: i.alumnoId, items: [{ tipo: 'taller', insId: i.id, txt: `${t.tipo}: ${t.nombre}${pagadoIns(i) ? ' (saldo)' : ''}`, monto: s }], total: s, editable: true, medios: M_ALL });
+}
+
+/* =====================================================================
+   COMPETENCIAS
+   ===================================================================== */
+const partsDe = cid => db.compPart.filter(p => p.compId === cid);
+const pagadoComp = (p, c) => ix().comp[p.id + '|' + c] || 0;
+const precioComp = (comp, p, c) => c === 'insc' ? +comp.precioInsc || 0 : (p.viaja ? +comp.precioTraslado || 0 : 0);
+const saldoComp = (comp, p, c) => Math.max(0, precioComp(comp, p, c) - pagadoComp(p, c));
+function estadoComp(comp, p, c) {
+  const pr = precioComp(comp, p, c);
+  if (c === 'tras' && !p.viaja) return badge('No viaja');
+  if (!pr) return badge('—');
+  const pg = pagadoComp(p, c);
+  return pg >= pr ? badge('Pagó', 'ok') : pg ? badge(`Debe ${money(pr - pg)}`, 'warn') : badge('No pagó', 'err');
+}
+function vCompetencias() {
+  const cs = [...db.competencias].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  if (!ui.compSel || !competencia(ui.compSel)) ui.compSel = cs[0]?.id || null;
+  const header = head('Competencias', 'Inscripción a la competencia y traslado', `<button class="btn primary" data-act="compNueva">+ Nueva competencia</button>`);
+  if (!cs.length) return header + empty('Todavía no hay competencias cargadas.');
+  const c = competencia(ui.compSel), ps = partsDe(c.id).map(p => ({ p, a: alumno(p.alumnoId) })).filter(x => x.a).sort((x, y) => byName(x.a, y.a));
+  const okI = ps.filter(x => saldoComp(c, x.p, 'insc') === 0 && precioComp(c, x.p, 'insc')).length;
+  const viajan = ps.filter(x => x.p.viaja), okT = viajan.filter(x => saldoComp(c, x.p, 'tras') === 0 && precioComp(c, x.p, 'tras')).length;
+  return `${header}
+  <div class="chips">${cs.map(x => `<button class="chip ${x.id === c.id ? 'on' : ''}" data-act="setui" data-key="compSel" data-val="${x.id}">${esc(x.nombre)} <span>${fmtDate(x.fecha)}</span></button>`).join('')}</div>
+  <section class="card">
+    <div class="card-h"><div><h3>${esc(c.nombre)}</h3><p class="small muted" style="margin:3px 0 0">${fmtDate(c.fecha)}${c.lugar ? ' · ' + esc(c.lugar) : ''} · Inscripción ${money(c.precioInsc)} · Traslado ${money(c.precioTraslado)}</p></div>
+      <div class="vhead-actions"><button class="btn sm" data-act="compEditar" data-id="${c.id}">Editar</button><button class="btn sm danger" data-act="compBorrar" data-id="${c.id}">Eliminar</button></div></div>
+    <div class="kpis" style="margin:0">
+      ${kpi('Participantes', ps.length, `${viajan.length} viajan`, 'acc')}
+      ${kpi('Inscripción pagada', `${okI} / ${ps.length}`, `Falta ${money(sum(ps, x => saldoComp(c, x.p, 'insc')))}`, okI === ps.length ? 'ok' : 'warn')}
+      ${kpi('Traslado pagado', `${okT} / ${viajan.length}`, `Falta ${money(sum(viajan, x => saldoComp(c, x.p, 'tras')))}`, okT === viajan.length ? 'ok' : 'warn')}
+      ${kpi('Recaudado', money(sum(ps, x => pagadoComp(x.p, 'insc') + pagadoComp(x.p, 'tras'))), '', 'ok')}
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-h"><h3>Participantes</h3><div class="vhead-actions"><button class="btn sm" data-act="csvComp" data-id="${c.id}">Exportar (CSV)</button><button class="btn sm primary" data-act="compAgregar" data-id="${c.id}">+ Agregar participantes</button></div></div>
+    ${ps.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Alumno</th><th>Grupo</th><th>Inscripción a la competencia</th><th>Traslado</th><th></th></tr></thead><tbody>
+      ${ps.map(({ p, a }) => `<tr><td><a href="#" data-act="ficha" data-id="${a.id}">${esc(nombreAl(a))}</a></td><td class="small">${schoolGroups(a).map(g => esc(g.nombre)).join(', ')}</td>
+        <td>${estadoComp(c, p, 'insc')} ${saldoComp(c, p, 'insc') ? `<button class="btn sm primary" data-act="compCobrar" data-id="${p.id}" data-c="insc">Cobrar</button>` : ''}</td>
+        <td>${estadoComp(c, p, 'tras')} ${saldoComp(c, p, 'tras') ? `<button class="btn sm primary" data-act="compCobrar" data-id="${p.id}" data-c="tras">Cobrar</button>` : ''} <button class="lnk" data-act="compViaja" data-id="${p.id}">${p.viaja ? 'No viaja' : 'Viaja'}</button></td>
+        <td class="actions"><button class="lnk del" data-act="compQuitar" data-id="${p.id}">✕</button></td></tr>`).join('')}
+    </tbody></table></div>` : empty('Agregá participantes (podés sumar un grupo entero).')}
+  </section>`;
+}
+function compForm(c) {
+  const nueva = !c; c = c || { nombre: '', fecha: '', lugar: '', precioInsc: '', precioTraslado: '' };
+  modal(nueva ? 'Nueva competencia' : 'Editar competencia', `<div class="fgrid">
+    ${field('Nombre', `<input name="nombre" required value="${esc(c.nombre)}">`, 'span2')}${field('Fecha', `<input name="fecha" type="date" required value="${esc(c.fecha)}">`)}${field('Lugar', `<input name="lugar" value="${esc(c.lugar)}">`)}
+    ${field('Inscripción a la competencia ($ por alumno)', `<input name="precioInsc" type="number" min="0" value="${esc(c.precioInsc)}">`)}${field('Traslado ($ por alumno)', `<input name="precioTraslado" type="number" min="0" value="${esc(c.precioTraslado)}">`)}
+  </div>`, {
+    onSubmit: v => { const o = { nombre: v('nombre'), fecha: v('fecha'), lugar: v('lugar'), precioInsc: +v('precioInsc') || 0, precioTraslado: +v('precioTraslado') || 0 }; if (nueva) { const n = { id: uid(), ...o }; db.competencias.push(n); ui.compSel = n.id; } else Object.assign(c, o); toast('Guardado'); }
+  });
+}
+function compAgregarForm(cid) {
+  const ya = new Set(partsDe(cid).map(p => p.alumnoId));
+  modal('Agregar participantes', `<div class="fgrid">
+    ${field('Agregar un grupo entero', select('grupo', [['', '—'], ...grupoOpts('school')], ''), 'span2')}
+    ${field('O un alumno', select('alumnoId', [['', '—'], ...db.alumnos.filter(a => activo(a) && !ya.has(a.id)).sort(byName).map(a => [a.id, nombreAl(a)])], ''), 'span2')}
+  </div>`, {
+    submit: 'Agregar',
+    onSubmit: v => {
+      const ids = new Set(); if (v('grupo')) integrantes(v('grupo')).forEach(a => ids.add(a.id)); if (v('alumnoId')) ids.add(v('alumnoId'));
+      let n = 0; for (const id of ids) if (!ya.has(id)) { db.compPart.push({ id: uid(), compId: cid, alumnoId: id, viaja: true }); n++; }
+      if (!n) { toast('No hay nadie nuevo para agregar', 'err'); return false; }
+      toast(`${n} participante(s) agregado(s)`);
+    }
+  });
+}
+
+/* =====================================================================
+   ALMACÉN
+   ===================================================================== */
+function vAlmacen() {
+  const hoy = todayISO(), ventas = db.movs.filter(m => m.area === 'almacen' && m.dia === hoy).sort((a, b) => b.ts.localeCompare(a.ts)), okV = ventas.filter(m => !m.anulado);
+  const total = sum(ui.cart, l => l.precio * l.cant);
+  return `${head('Almacén', 'Registrá lo que se vende', `<button class="btn" data-act="prodNuevo">+ Producto</button>`)}
+  <div class="grid2 wide-left">
+    <section class="card"><div class="card-h"><h3>Productos</h3><button class="btn sm" data-act="ventaLibre">+ Venta libre</button></div>
+      ${db.productos.length ? `<div class="prods">${db.productos.slice().sort((a, b) => a.nombre.localeCompare(b.nombre, 'es')).map(p => `<button class="prod" data-act="cartAdd" data-id="${p.id}"><strong>${esc(p.nombre)}</strong><span>${money(p.precio)}</span></button>`).join('')}</div>` : empty('Cargá los productos con “+ Producto”, o usá “+ Venta libre”.')}
+    </section>
+    <section class="card cart"><div class="card-h"><h3>Venta actual</h3>${ui.cart.length ? '<button class="lnk del" data-act="cartVaciar">Vaciar</button>' : ''}</div>
+      ${ui.cart.length ? `<table class="tbl"><tbody>${ui.cart.map((l, i) => `<tr><td>${esc(l.nombre)}<br><span class="small muted">${money(l.precio)} c/u</span></td><td class="c" style="white-space:nowrap"><button class="btn sm" data-act="cartMenos" data-i="${i}">−</button> <strong>${l.cant}</strong> <button class="btn sm" data-act="cartMas" data-i="${i}">+</button></td><td class="r">${money(l.precio * l.cant)}</td></tr>`).join('')}</tbody></table>
+        <div class="cobro-total"><span>Total</span><strong>${money(total)}</strong></div><button class="btn primary big" data-act="cartCobrar">Cobrar ${money(total)}</button>` : '<p class="muted">Tocá un producto para agregarlo.</p>'}
+    </section>
+  </div>
+  <section class="card"><div class="card-h"><h3>Ventas de hoy</h3><span class="small muted">Efectivo ${money(sum(okV.filter(m => m.medio === 'Efectivo'), m => m.monto))} · Mercado Pago ${money(sum(okV.filter(m => m.medio === 'Mercado Pago'), m => m.monto))} · Total ${money(sum(okV, m => m.monto))}</span></div>
+    ${ventas.length ? `<table class="tbl"><thead><tr><th>Hora</th><th>Detalle</th><th>Medio</th><th>Atendió</th><th class="r">Monto</th></tr></thead><tbody>${ventas.map(m => `<tr class="${m.anulado ? 'anul' : ''}"><td>${m.hora}</td><td>${esc(m.concepto)}</td><td>${medioBadge(m.medio)}</td><td>${esc(m.recep)}</td><td class="r">${money(m.monto)}</td></tr>`).join('')}</tbody></table>` : empty('Sin ventas hoy.')}
+  </section>
+  ${db.productos.length ? `<section class="card"><div class="card-h"><h3>Lista de productos</h3></div><table class="tbl"><thead><tr><th>Producto</th><th class="r">Precio</th><th></th></tr></thead><tbody>${db.productos.map(p => `<tr><td>${esc(p.nombre)}</td><td class="r">${money(p.precio)}</td><td class="actions"><button class="lnk" data-act="prodEditar" data-id="${p.id}">Editar</button><button class="lnk del" data-act="prodBorrar" data-id="${p.id}">✕</button></td></tr>`).join('')}</tbody></table></section>` : ''}`;
+}
+function prodForm(p) {
+  const nuevo = !p; p = p || { nombre: '', precio: '' };
+  modal(nuevo ? 'Nuevo producto' : 'Editar producto', `<div class="fgrid">${field('Producto', `<input name="nombre" required value="${esc(p.nombre)}">`)}${field('Precio ($)', `<input name="precio" type="number" min="0" required value="${esc(p.precio)}">`)}</div>`, {
+    onSubmit: v => { const o = { nombre: v('nombre'), precio: +v('precio') || 0 }; if (nuevo) db.productos.push({ id: uid(), ...o }); else Object.assign(p, o); toast('Guardado'); }
+  });
+}
+
+/* =====================================================================
+   MUESTRAS
+   ===================================================================== */
+const entradasDe = mid => db.entradas.filter(e => e.muestraId === mid);
+const nombreVendedor = e => e.alumnoId ? nombreAl(alumno(e.alumnoId)) : (e.nombre || '—');
+const rendidoDe = e => (+e.rendidoPrevio || 0) + (ix().muestra[e.id] || 0);
+const deudaEntrada = (e, m) => Math.max(0, e.vendidas * (+m.precio || 0) - rendidoDe(e));
+function vMuestras() {
+  const ms = [...db.muestras].sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''));
+  if (!ui.mSel || !muestra(ui.mSel)) ui.mSel = ms[0]?.id || null;
+  const header = head('Muestras y entradas', 'Quién vendió, quién no y cuánto falta rendir', `<button class="btn primary" data-act="muestraNueva">+ Nueva muestra</button>`);
+  if (!ms.length) return header + empty('Todavía no hay muestras.');
+  const m = muestra(ui.mSel), es = entradasDe(m.id);
+  let rows = es.slice();
+  if (ui.mGrupo) rows = rows.filter(e => alumno(e.alumnoId) && esMiembro(alumno(e.alumnoId), ui.mGrupo));
+  if (ui.mFiltro === 'novendio') rows = rows.filter(e => !e.vendidas);
+  if (ui.mFiltro === 'vendio') rows = rows.filter(e => e.vendidas > 0);
+  if (ui.mFiltro === 'debe') rows = rows.filter(e => deudaEntrada(e, m) > 0);
+  if (ui.mQ) { const q = norm(ui.mQ); rows = rows.filter(e => norm(nombreVendedor(e)).includes(q)); }
+  rows.sort((a, b) => nombreVendedor(a).localeCompare(nombreVendedor(b), 'es'));
+  const ent = sum(es, e => e.entregadas), ven = sum(es, e => e.vendidas);
+  const estado = e => { const d = deudaEntrada(e, m); if (!e.vendidas) return badge('No vendió', 'err'); if (d > 0) return badge(`Debe ${money(d)}`, 'warn'); return badge('Rindió', 'ok'); };
+  return `${header}
+  <div class="chips">${ms.map(x => `<button class="chip ${x.id === ui.mSel ? 'on' : ''}" data-act="setui" data-key="mSel" data-val="${x.id}">${esc(x.nombre)} <span>${fmtDate(x.fecha)}</span></button>`).join('')}</div>
+  <section class="card"><div class="card-h"><div><h3>${esc(m.nombre)}</h3><p class="muted small" style="margin:2px 0 0">${fmtDate(m.fecha)}${m.lugar ? ' · ' + esc(m.lugar) : ''} · Entrada ${money(m.precio)}</p></div>
+      <div class="vhead-actions"><button class="btn sm" data-act="muestraEditar" data-id="${m.id}">Editar</button><button class="btn sm danger" data-act="muestraBorrar" data-id="${m.id}">Eliminar</button></div></div>
+    <div class="kpis" style="margin:0">${kpi('Entregadas', ent, m.capacidad ? `de ${m.capacidad} lugares` : '', 'acc')}${kpi('Vendidas', ven, `${ent - ven} sin vender`)}${kpi('Rendido en caja', money(sum(es, rendidoDe)), `de ${money(ven * m.precio)}`, 'ok')}${kpi('Falta rendir', money(sum(es, e => deudaEntrada(e, m))), '', 'warn')}${kpi('No vendieron', es.filter(e => e.entregadas && !e.vendidas).length, '', 'err')}</div>
+  </section>
+  <section class="card"><div class="card-h"><h3>Vendedores</h3><div class="vhead-actions"><button class="btn sm primary" data-act="asignar" data-id="${m.id}">Repartir entradas</button><button class="btn sm" data-act="vendedorNuevo" data-id="${m.id}">+ Vendedor</button></div></div>
+    <div class="filters">${uiSearch('mQ', 'Buscar vendedor…')}${uiSelect('mGrupo', grupoOpts(), 'Todos los grupos')}${uiSelect('mFiltro', [['novendio', 'No vendieron'], ['vendio', 'Vendieron'], ['debe', 'Deben rendir']], 'Todos')}</div>
+    ${rows.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Vendedor</th><th class="r">Entregadas</th><th class="r">Vendidas</th><th class="r">A rendir</th><th class="r">Rendido</th><th>Estado</th><th></th></tr></thead><tbody>
+      ${rows.map(e => `<tr><td>${esc(nombreVendedor(e))}</td><td class="r"><input class="num" type="number" min="0" value="${e.entregadas}" data-ch="entrada" data-id="${e.id}" data-f="entregadas"></td><td class="r"><input class="num" type="number" min="0" value="${e.vendidas}" data-ch="entrada" data-id="${e.id}" data-f="vendidas"></td>
+        <td class="r">${money(e.vendidas * m.precio)}</td><td class="r">${money(rendidoDe(e))}</td><td>${estado(e)}</td>
+        <td class="actions">${deudaEntrada(e, m) > 0 ? `<button class="btn sm primary" data-act="muestraCobrar" data-id="${e.id}">Cobrar</button>` : ''}<button class="lnk" data-act="vendioTodo" data-id="${e.id}">Vendió todas</button><button class="lnk del" data-act="entradaBorrar" data-id="${e.id}">✕</button></td></tr>`).join('')}
+    </tbody></table></div>` : empty(es.length ? 'Nadie coincide.' : 'Todavía no se entregaron entradas.')}
+  </section>`;
+}
+function muestraForm(m) {
+  const nueva = !m; m = m || { nombre: '', fecha: '', lugar: '', precio: '', capacidad: '' };
+  modal(nueva ? 'Nueva muestra' : 'Editar muestra', `<div class="fgrid">${field('Nombre', `<input name="nombre" required value="${esc(m.nombre)}">`, 'span2')}${field('Fecha', `<input name="fecha" type="date" required value="${esc(m.fecha)}">`)}${field('Lugar', `<input name="lugar" value="${esc(m.lugar)}">`)}${field('Precio de la entrada ($)', `<input name="precio" type="number" min="0" value="${esc(m.precio)}">`)}${field('Capacidad', `<input name="capacidad" type="number" min="0" value="${esc(m.capacidad || '')}">`)}</div>`, {
+    onSubmit: v => { const o = { nombre: v('nombre'), fecha: v('fecha'), lugar: v('lugar'), precio: +v('precio') || 0, capacidad: +v('capacidad') || 0 }; if (nueva) { const n = { id: uid(), ...o }; db.muestras.push(n); ui.mSel = n.id; } else Object.assign(m, o); toast('Guardado'); }
+  });
+}
+function asignarForm(mid) {
+  modal('Repartir entradas', `<div class="fgrid">${field('Grupo', select('grupo', [['', 'Todos los alumnos activos'], ...grupoOpts()], ''), 'span2')}${field('Entradas por alumno', `<input name="cant" type="number" min="1" value="5" required>`)}${field('Si ya tiene entradas', select('modo', [['saltar', 'No darle más'], ['sumar', 'Sumarle']], 'saltar'))}</div>`, {
+    submit: 'Repartir',
+    onSubmit: v => {
+      const cant = +v('cant') || 0; if (cant <= 0) return false; let n = 0;
+      for (const a of db.alumnos.filter(a => activo(a) && (!v('grupo') || esMiembro(a, v('grupo'))))) {
+        const e = db.entradas.find(x => x.muestraId === mid && x.alumnoId === a.id);
+        if (e) { if (v('modo') === 'sumar') { e.entregadas += cant; n++; } } else { db.entradas.push({ id: uid(), muestraId: mid, alumnoId: a.id, nombre: '', entregadas: cant, vendidas: 0, rendidoPrevio: 0 }); n++; }
+      }
+      toast(`Entradas entregadas a ${n} alumno(s)`);
+    }
+  });
+}
+function vendedorForm(mid) {
+  const ya = new Set(entradasDe(mid).map(e => e.alumnoId).filter(Boolean));
+  modal('Agregar vendedor', `<div class="fgrid">${field('Alumno', select('alumnoId', [['', '— Otro (no es alumno) —'], ...db.alumnos.filter(a => activo(a) && !ya.has(a.id)).sort(byName).map(a => [a.id, nombreAl(a)])], ''), 'span2')}${field('Nombre (si no es alumno)', `<input name="nombre">`)}${field('Entradas', `<input name="cant" type="number" min="0" value="5">`)}</div>`, {
+    onSubmit: v => { if (!v('alumnoId') && !v('nombre')) { toast('Elegí un alumno o escribí un nombre', 'err'); return false; } db.entradas.push({ id: uid(), muestraId: mid, alumnoId: v('alumnoId') || null, nombre: v('alumnoId') ? '' : v('nombre'), entregadas: +v('cant') || 0, vendidas: 0, rendidoPrevio: 0 }); }
+  });
+}
+
+/* =====================================================================
+   CONFIGURACIÓN
+   ===================================================================== */
+function vConfig() {
+  const tam = (new Blob([JSON.stringify(db)]).size / 1024).toFixed(1), T = tramosOrd(), C = db.config.combos, mes = thisMonth();
+  const num = (k, v, extra = '') => `<input class="num" type="number" min="0" value="${v}" data-ch="cfg" data-k="${k}" ${extra}>`;
+  return `${head('Configuración', 'Recepción, precios de cuotas, combos y copias de seguridad')}
+  <div class="grid2">
+    <section class="card"><div class="card-h"><h3>Personas de recepción</h3></div>
+      ${db.config.recepcionistas.length ? `<div class="recep-list">${db.config.recepcionistas.map((n, i) => `<span class="tag big">${esc(n)} <button class="lnk del" data-act="recepQuitar" data-i="${i}" title="Quitar">✕</button></span>`).join('')}</div>` : '<p class="muted">Todavía no hay nadie cargado.</p>'}
+      <form data-form="recepAdd" class="filters" style="margin-top:10px" novalidate><input name="nombre" placeholder="Nombre" required><button class="btn primary">Agregar</button></form>
+      ${field('Próximo número de comprobante (efectivo)', `<input type="number" min="1" value="${db.config.proxRecibo}" data-ch="config" data-key="proxRecibo" style="max-width:160px">`)}
+    </section>
+    <section class="card"><div class="card-h"><h3>Precio de la cuota según el día de pago</h3></div>
+      <table class="tbl"><thead><tr><th>Si paga</th><th>Hasta el día</th><th>Ajuste sobre la cuota</th></tr></thead><tbody>
+        ${T.map((t, i) => `<tr><td>${tramoNombre(i)}</td><td><input class="num" type="number" min="1" max="31" value="${t.hasta}" data-ch="tramo" data-i="${i}" data-k="hasta"></td><td><input class="num" type="number" step="0.5" value="${t.pct}" data-ch="tramo" data-i="${i}" data-k="pct"> % <span class="small muted">${+t.pct < 0 ? 'descuento' : +t.pct > 0 ? 'recargo' : 'cuota normal'}</span></td></tr>`).join('')}
+        <tr><td>${recNombre()} en adelante</td><td></td><td>+ ${num('recargo', db.config.recargo, 'step="0.5"')} % recargo</td></tr>
+      </tbody></table>
+      <p class="small muted">Un % negativo es descuento por pago temprano. La cuota que se carga en cada grupo es la normal (del ${T[T.length - 2] ? T[T.length - 2].hasta + 1 : 1} al ${T[T.length - 1].hasta}). Si se paga un mes anterior, se cobra con recargo.</p>
+    </section>
+  </div>
+  <div class="grid2">
+    <section class="card"><div class="card-h"><h3>Adicionales para alumnos de grupo</h3></div>
+      <table class="tbl"><tbody>
+        <tr><td>Grupo + clases abiertas</td><td class="r">+ $ ${num('combo.ca', C.ca)}</td></tr>
+        <tr><td>Grupo + box de entrenamiento</td><td class="r">+ $ ${num('combo.box', C.box)}</td></tr>
+        <tr><td>Grupo + box + clases abiertas</td><td class="r">+ $ ${num('combo.boxca', C.boxca)}</td></tr>
+      </tbody></table>
+      <p class="small muted">Se suman a la cuota del grupo. Grupo + Academy (y + clases abiertas) se configura en cada categoría de Academy.</p>
+    </section>
+    <section class="card"><div class="card-h"><h3>Sin grupo: combos y clase suelta</h3><button class="btn sm primary" data-act="planSGNuevo">+ Combo</button></div>
+      <table class="tbl"><thead><tr><th>Combo</th><th class="r">Clases por semana</th><th class="r">Precio mensual</th><th></th></tr></thead><tbody>
+        ${db.planesSG.map(p => `<tr><td>${esc(p.nombre)}</td><td class="r">${p.veces || 'libre'}</td><td class="r">${money(p.precio)}</td><td class="actions"><button class="lnk" data-act="planSGEditar" data-id="${p.id}">Editar</button><button class="lnk del" data-act="planSGBorrar" data-id="${p.id}">✕</button></td></tr>`).join('')}
+        <tr><td>Clase suelta (cada clase)</td><td></td><td class="r">$ ${num('claseSuelta', db.config.claseSuelta)}</td><td></td></tr>
+        <tr><td>Inscripción para alumnos sin grupo</td><td></td><td class="r">$ ${num('inscSinGrupo', db.config.inscSinGrupo)}</td><td></td></tr>
+      </tbody></table>
+      <p class="small muted">Clases abiertas y box: mínimo ${num('minClase', db.config.minClase, 'style="width:56px"')} y máximo ${num('maxClase', db.config.maxClase, 'style="width:56px"')} alumnos por clase (valor sugerido al crear horarios).</p>
+    </section>
+  </div>
+  <section class="card"><div class="card-h"><h3>Cuotas por grupo</h3><button class="btn sm" data-act="aumento">Aplicar aumento</button></div>
+    <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Grupo / categoría</th><th class="r">Inscripción</th>${[0, 1, 2].map(i => `<th class="r">${fmtMonthShort(addMonth(mes, i))}</th>`).join('')}<th>Según el día (este mes)</th><th></th></tr></thead><tbody>
+      ${gruposOrdenados().map(g => `<tr><td>${catBadge(g.categoria)} ${esc(g.nombre)}</td><td class="r">${money(g.inscripcion)}</td>${[0, 1, 2].map(i => `<td class="r ${i === 0 ? 'hl' : ''}">${money(cuotaDe(g, addMonth(mes, i)))}</td>`).join('')}<td class="small">${preciosTramo(cuotaDe(g, mes))}</td><td class="actions"><button class="lnk" data-act="grupoEditar" data-id="${g.id}">Editar</button><button class="lnk" data-act="precios" data-id="${g.id}">Por mes</button></td></tr>`).join('')}
+    </tbody></table></div>
+  </section>
+  <section class="card"><div class="card-h"><h3>Planes de varios meses (opcional)</h3><button class="btn sm" data-act="planNuevo">+ Plan</button></div>
+    ${db.planes.length ? `<table class="tbl"><tbody>${db.planes.map(p => `<tr><td><strong>${esc(p.nombre)}</strong></td><td>${p.meses} meses ${p.modo === 'precio' ? `por ${money(p.valor)}` : `con ${p.valor}% de descuento`}</td><td class="actions"><button class="lnk" data-act="planEditar" data-id="${p.id}">Editar</button><button class="lnk del" data-act="planBorrar" data-id="${p.id}">✕</button></td></tr>`).join('')}</tbody></table>` : '<p class="small muted">Sin planes. Ej: “Trimestral”, 3 meses seguidos con descuento.</p>'}
+  </section>
+  <div class="grid2">
+    <section class="card"><div class="card-h"><h3>Copia de seguridad</h3></div>
+      <p class="muted" style="margin-top:0">Los datos están <strong>sólo en esta computadora</strong> (${tam} KB). Descargá una copia seguido.</p>
+      <p class="small">Última copia: <strong>${db.config.ultimoBackup ? fmtDate(db.config.ultimoBackup.slice(0, 10)) : 'nunca'}</strong></p>
+      <div class="vhead-actions"><button class="btn primary" data-act="exportJSON">Descargar copia</button><label class="btn">Restaurar desde archivo…<input type="file" accept=".json,application/json" data-ch="importar" hidden></label></div>
+    </section>
+    <section class="card"><div class="card-h"><h3>Zona de cuidado</h3></div>
+      <div class="vhead-actions"><button class="btn" data-act="demo">Cargar datos de ejemplo</button><button class="btn danger" data-act="borrarTodo">Borrar todo</button></div>
+      <p class="small muted">Los datos de ejemplo reemplazan todo lo cargado.</p>
+    </section>
+  </div>`;
+}
+function planSGForm(p) {
+  const nuevo = !p; p = p || { nombre: '', veces: 1, precio: '' };
+  modal(nuevo ? 'Nuevo combo sin grupo' : 'Editar combo', `<div class="fgrid">${field('Nombre', `<input name="nombre" required value="${esc(p.nombre)}">`, 'span2')}${field('Clases por semana (0 = libre)', `<input name="veces" type="number" min="0" value="${p.veces}">`)}${field('Precio mensual ($)', `<input name="precio" type="number" min="0" required value="${esc(p.precio)}">`)}</div>`, {
+    onSubmit: v => { const o = { nombre: v('nombre'), veces: +v('veces') || 0, precio: +v('precio') || 0 }; if (nuevo) db.planesSG.push({ id: uid(), ...o }); else Object.assign(p, o); toast('Guardado'); }
+  });
+}
+function cargarDemo() {
+  const N = ['Sofía', 'Valentina', 'Martina', 'Catalina', 'Emma', 'Mía', 'Julieta', 'Lucía', 'Camila', 'Isabella', 'Olivia', 'Renata', 'Delfina', 'Agustina', 'Abril', 'Zoe', 'Malena', 'Bianca', 'Josefina', 'Victoria', 'Lola', 'Alma', 'Pilar'];
+  const A = ['González', 'Rodríguez', 'Fernández', 'López', 'Martínez', 'Pérez', 'García', 'Sánchez', 'Romero', 'Sosa', 'Torres', 'Álvarez', 'Ruiz', 'Flores', 'Benítez', 'Acosta', 'Medina', 'Herrera'];
+  const r = n => Math.floor(Math.random() * n), cur = thisMonth(), ini = addMonth(cur, -3);
+  const d = emptyDb();
+  Object.assign(d.config, { inicioControl: ini, recepcionistas: ['Ana', 'Bruno', 'Carla', 'Diego'], combos: { ca: 15000, box: 15000, boxca: 25000 }, claseSuelta: 9000, inscSinGrupo: 20000 });
+  d.grupos = [['Elite A', 'elite', 52000, 60000, 10], ['Competencia Infantil', 'competencia', 40000, 45000, 14], ['Recreativo Inicial', 'recreativo', 30000, 30000, 20]].map(([nombre, categoria, cuota, inscripcion, cupo]) => ({ id: uid(), nombre, categoria, cuota, inscripcion, cupo, horario: '', profesor: '', precios: [] }));
+  d.grupos.push({ id: uid(), nombre: 'Full', categoria: 'academy', cuota: 70000, precioGrupo: 50000, precioGrupoCA: 60000, inscripcion: 90000, cupo: 0, horario: '', profesor: '', precios: [] }, { id: uid(), nombre: 'Middle', categoria: 'academy', cuota: 50000, precioGrupo: 35000, precioGrupoCA: 45000, inscripcion: 90000, cupo: 0, horario: '', profesor: '', precios: [] });
+  d.planesSG.forEach((p, i) => p.precio = [28000, 45000, 60000][i]);
+  d.especializaciones = [['Jazz', 12000], ['Contemporáneo', 12000]].map(([nombre, precio]) => ({ id: uid(), nombre, precio }));
+  d.horarios = [[1, '17:00', 'House inicial', 'Jaasi'], [1, '18:00', 'Dancehall female', 'Nani'], [1, '19:00', 'Reggaeton femme', 'Bruta'], [2, '18:00', 'House int/av', 'Feli'], [2, '19:00', 'Coreografía', 'Feli']].map(([dia, hora, estilo, profesor]) => ({ id: uid(), tipo: 'ca', dia, hora, estilo, profesor, min: 5, max: 30 }));
+  d.horarios.push({ id: uid(), tipo: 'box', dia: 3, hora: '18:00', estilo: 'Box de entrenamiento', profesor: '', min: 5, max: 30 });
+  for (let i = 0; i < 36; i++) {
+    const tipo = i < 24 ? 'g' : i < 30 ? 'ac' : 'sg', g = d.grupos[i % 3];
+    const a = { id: uid(), nombre: N[r(N.length)], apellido: A[r(A.length)], dni: String(40000000 + r(9999999)), fechaNac: `${2005 + r(14)}-0${1 + r(9)}-1${r(9)}`, telefono: `261 ${5000000 + r(4999999)}`, email: '', tutor: '', telTutor: '', fechaInscripcion: `${addMonth(cur, -4 - r(5))}-1${r(9)}`, fechaBaja: '', grupoIds: tipo === 'g' ? [g.id] : [], acad: tipo === 'ac' || i % 8 === 0 ? d.grupos[3 + r(2)].id : '', especIds: [], ca: tipo === 'g' && i % 3 === 0, box: tipo === 'g' && i % 5 === 0, planSG: tipo === 'sg' ? d.planesSG[r(3)].id : '', apto: true, descuento: 0, descMotivo: '', notas: '' };
+    a.insc = { total: 45000, pagos: i % 4 === 0 ? 2 : 1, previo: i % 4 === 0 ? 0 : 45000 };
+    d.alumnos.push(a);
+    for (const m of monthsBetween(ini, addMonth(cur, -1))) if (Math.random() < .85) d.pagos.push({ id: uid(), alumnoId: a.id, periodo: m, monto: 0, base: 0, historico: true, movId: null, fecha: '', medio: '' });
+  }
+  d.alumnos[3].fechaBaja = todayISO(); d.alumnos[3].motivoBaja = 'Horarios';
+  d.competencias = [{ id: uid(), nombre: 'Competencia regional', fecha: `${addMonth(cur, 1)}-12`, lugar: 'Mendoza', precioInsc: 20000, precioTraslado: 15000 }];
+  d.alumnos.slice(0, 8).forEach(a => d.compPart.push({ id: uid(), compId: d.competencias[0].id, alumnoId: a.id, viaja: true }));
+  d.talleres = [{ id: uid(), tipo: 'Workshop', nombre: 'Workshop intensivo', fecha: `${addMonth(cur, 1)}-07`, hora: '15 a 19 h', precio: 25000, cupo: 30, profesor: '' }];
+  d.productos = [['Agua', 1500], ['Remera Andrómeda', 18000], ['Medias', 6000]].map(([nombre, precio]) => ({ id: uid(), nombre, precio }));
+  return d;
+}
+
+/* =====================================================================
+   ACCIONES
+   ===================================================================== */
+const ACT = {
+  setui: d => { ui[d.key] = d.val; render(); },
+  mes: d => { ui[d.key] = addMonth(ui[d.key], +d.n); render(); },
+  imprimir: () => window.print(),
+  /* caja */
+  abrirCaja: () => { if (!cajaDe(todayISO())) abrirCajaForm(null); },
+  cerrarCaja: d => cierreForm(d.dia || todayISO()),
+  reabrirCaja: () => { const c = cajaDe(todayISO()); if (c && needRecep() && confirm('¿Reabrir la caja de hoy? Después hay que volver a cerrarla.')) { c.cerrada = false; c.reabierta = (c.reabierta || 0) + 1; save(); render(); } },
+  egreso: () => egresoForm(),
+  recibo: d => { const m = movById(d.id); if (m) imprimirRecibo(m); },
+  anularMov: d => {
+    const m = movById(d.id); if (!m || m.anulado || !needRecep()) return;
+    const c = cajaDe(m.dia);
+    if (c && c.cerrada && !confirm(`La caja del ${fmtDate(m.dia)} ya está cerrada. Anular cambia su resultado. ¿Seguir?`)) return;
+    const motivo = prompt(`Anular: ${m.concepto} — ${money(m.monto)} (${m.medio}).\nEscribí el motivo:`);
+    if (!motivo || !motivo.trim()) return;
+    m.anulado = { ts: new Date().toISOString(), recep, motivo: motivo.trim() };
+    db.pagos = db.pagos.filter(p => p.movId !== m.id);
+    db.asist = db.asist.filter(x => x.movId !== m.id);
+    save(); render(); toast('Movimiento anulado');
+  },
+  /* cobrar */
+  cobElegir: d => { ui.cobAl = d.id; ui.cobInit = null; ui.cobQ = ''; render(); },
+  cobLimpiar: () => { ui.cobAl = null; ui.cobQ = ''; render(); setTimeout(() => $('#f-cobQ')?.focus(), 0); },
+  cobIr: d => irCobrar(d.id),
+  cobConfirmar: () => confirmarCobro(),
+  planCobro: d => planCobroForm(d.aid),
+  /* grupos y precios */
+  grupoNuevo: d => grupoForm(null, d.cat),
+  grupoEditar: d => grupoForm(grupo(d.id)),
+  grupoVer: d => verGrupo(d.id),
+  grupoBorrar: d => {
+    const g = grupo(d.id); if (!g) return;
+    const n = db.alumnos.filter(a => esMiembro(a, g.id)).length;
+    if (n) { toast(`No se puede eliminar: tiene ${n} alumno(s).`, 'err'); return; }
+    if (confirm(`¿Eliminar "${g.nombre}"?`)) { db.grupos = db.grupos.filter(x => x !== g); save(); render(); }
+  },
+  precios: d => preciosForm(d.id),
+  precioBorrar: d => { const g = grupo(d.gid); if (!g) return; g.precios.splice(+d.i, 1); save(); render(); preciosForm(g.id); },
+  aumento: () => aumentoForm(),
+  planNuevo: () => planForm(), planEditar: d => planForm(plan(d.id)),
+  planBorrar: d => { const p = plan(d.id); if (p && confirm(`¿Eliminar el plan "${p.nombre}"?`)) { db.planes = db.planes.filter(x => x !== p); save(); render(); } },
+  planSGNuevo: () => planSGForm(), planSGEditar: d => planSGForm(planSG(d.id)),
+  planSGBorrar: d => { const p = planSG(d.id); if (!p) return; if (db.alumnos.some(a => a.planSG === p.id)) { toast('Hay alumnos con este combo', 'err'); return; } if (confirm(`¿Eliminar "${p.nombre}"?`)) { db.planesSG = db.planesSG.filter(x => x !== p); save(); render(); } },
+  imprimirGrupo: d => { const g = grupo(d.id); if (!g) return; imprimirLista(`${g.nombre}`, `Lista de asistencia · ${fmtMonth(thisMonth())}`, ['#', 'Alumno', 'Teléfono', '', '', '', '', ''], integrantes(g.id).map((a, i) => [i + 1, nombreAl(a), a.telefono || a.telTutor || '', '', '', '', '', '']), 3); },
+  csvGrupo: d => { const g = grupo(d.id); if (g) csv(`lista-${norm(g.nombre).replace(/\W+/g, '-')}.csv`, filasLista([g])); },
+  /* academy */
+  especNueva: () => especForm(), especEditar: d => especForm(especialidad(d.id)),
+  especBorrar: d => { const e = especialidad(d.id); if (!e || !confirm(`¿Eliminar "${e.nombre}"? Se quita de los estudiantes que la tengan.`)) return; db.especializaciones = db.especializaciones.filter(x => x !== e); db.alumnos.forEach(a => a.especIds = a.especIds.filter(id => id !== e.id)); save(); render(); },
+  irInscribir: d => { ui.insTipo = d.tipo; location.hash = 'alumnos'; },
+  /* alumnos */
+  ficha: d => fichaAlumno(d.id),
+  alumnoEditar: d => { const a = alumno(d.id); if (a) alumnoForm(a); },
+  alumnoBaja: d => { const a = alumno(d.id); if (!a) return; const motivo = prompt(`Dar de baja a ${nombreAl(a)}.\nMotivo (opcional):`); if (motivo === null) return; a.fechaBaja = todayISO(); a.motivoBaja = motivo.trim(); save(); render(); toast('Alumno dado de baja'); },
+  alumnoAlta: d => { const a = alumno(d.id); if (a) { a.fechaBaja = ''; a.motivoBaja = ''; save(); render(); } },
+  /* ponerse al día */
+  histToggle: d => {
+    const a = alumno(d.aid); if (!a) return;
+    const p = pagoDe(a.id, d.mes);
+    if (p) { if (p.historico) db.pagos = db.pagos.filter(x => x !== p); }
+    else { const base = cuotaMes(a, d.mes); db.pagos.push({ id: uid(), alumnoId: a.id, periodo: d.mes, base, monto: aplicar(base, 0, a.descuento), historico: true, movId: null, fecha: '', medio: '' }); }
+    save(); render();
+  },
+  histCol: d => {
+    const als = db.alumnos.filter(a => activo(a) && (ui.adG === 'sg' ? sinGrupo(a) && a.planSG : esMiembro(a, ui.adG)) && (a.fechaInscripcion || '').slice(0, 7) <= d.mes && !pagoDe(a.id, d.mes) && cuotaMes(a, d.mes) > 0);
+    if (!als.length || !confirm(`¿Marcar ${fmtMonth(d.mes)} como pagado para ${als.length} alumno(s)?`)) return;
+    for (const a of als) { const base = cuotaMes(a, d.mes); db.pagos.push({ id: uid(), alumnoId: a.id, periodo: d.mes, base, monto: aplicar(base, 0, a.descuento), historico: true, movId: null, fecha: '', medio: '' }); }
+    save(); render();
+  },
+  inscPrev: d => {
+    const a = alumno(d.id); if (!a) return;
+    const enCaja = ix().insc[a.id] || 0, t = +a.insc.total || 0;
+    if (d.v === '0') { if (confirm('¿Desmarcar la inscripción como pagada?')) { a.insc.previo = 0; a.insc.previoFecha = ''; } }
+    else if (d.v === 'mitad') { a.insc.previo = Math.max(0, Math.round(t / 2) - enCaja); a.insc.previoFecha = a.fechaInscripcion || todayISO(); }
+    else { a.insc.previo = Math.max(0, t - enCaja); a.insc.previoFecha = a.fechaInscripcion || todayISO(); }
+    save(); render();
+  },
+  /* clases abiertas y box */
+  diaNav: d => { ui.asFecha = addDays(ui.asFecha || todayISO(), +d.n); render(); },
+  horarioNuevo: () => horarioForm(), horarioEditar: d => horarioForm(horario(d.id)),
+  horarioBorrar: d => { const h = horario(d.id); if (!h) return; if (db.asist.some(x => x.horarioId === h.id)) { if (!confirm(`"${h.estilo}" tiene asistencias registradas. Se conservan en los reportes pero la clase deja de aparecer. ¿Eliminar?`)) return; } else if (!confirm(`¿Eliminar "${h.estilo}" del horario?`)) return; db.horarios = db.horarios.filter(x => x !== h); save(); render(); },
+  asistQuitar: d => { const x = db.asist.find(y => y.id === d.id); if (!x) return; if (x.movId && !movById(x.movId)?.anulado) { toast('Pagó la clase suelta: anulá el cobro en la caja para quitarla', 'err'); return; } db.asist = db.asist.filter(y => y !== x); save(); render(); },
+  imprimirClase: d => { const h = horario(d.id), f = ui.asFecha; if (!h) return; imprimirLista(`${h.estilo} · ${h.hora} hs`, `${TIPOS_H[h.tipo]} · ${DIAS[h.dia]} ${fmtDate(f)}${h.profesor ? ' · ' + h.profesor : ''}`, ['#', 'Nombre', 'Tipo', 'Presente'], asistDe(h.id, f).map((x, i) => [i + 1, x.nombre, MODO_TXT[x.modo], '']), Math.max(0, h.max - asistDe(h.id, f).length)); },
+  /* talleres */
+  tallerNuevo: () => tallerForm(), tallerEditar: d => tallerForm(taller(d.id)),
+  tallerBorrar: d => { const t = taller(d.id); if (!t) return; if (insDeTaller(t.id).some(i => pagadoIns(i) > 0)) { toast('Tiene cobros registrados: anulalos en la caja antes', 'err'); return; } if (confirm(`¿Eliminar "${t.nombre}"?`)) { db.talleres = db.talleres.filter(x => x !== t); db.tallerIns = db.tallerIns.filter(i => i.tallerId !== t.id); save(); render(); } },
+  tallerInscribir: d => tallerInsForm(d.id),
+  tallerCobrar: d => cobrarTaller(d.id),
+  tallerQuitar: d => { const i = db.tallerIns.find(x => x.id === d.id); if (!i) return; if (pagadoIns(i) > 0) { toast('Ya pagó: primero anulá el cobro en la caja', 'err'); return; } if (confirm(`¿Quitar a ${i.persona}?`)) { db.tallerIns = db.tallerIns.filter(x => x !== i); save(); render(); } },
+  imprimirTaller: d => { const t = taller(d.id); if (t) imprimirLista(`${t.tipo}: ${t.nombre}`, `${fmtDate(t.fecha)} ${t.hora || ''}`, ['#', 'Nombre', 'Teléfono', 'Pago', 'Presente'], insDeTaller(t.id).map((i, n) => [n + 1, i.persona, i.telefono, saldoIns(i) ? `Debe ${money(saldoIns(i))}` : 'Pagado', '']), 3); },
+  /* competencias */
+  compNueva: () => compForm(), compEditar: d => compForm(competencia(d.id)),
+  compBorrar: d => { const c = competencia(d.id); if (!c) return; if (partsDe(c.id).some(p => pagadoComp(p, 'insc') || pagadoComp(p, 'tras'))) { toast('Tiene cobros registrados: anulalos en la caja antes', 'err'); return; } if (confirm(`¿Eliminar "${c.nombre}"?`)) { db.competencias = db.competencias.filter(x => x !== c); db.compPart = db.compPart.filter(p => p.compId !== c.id); save(); render(); } },
+  compAgregar: d => compAgregarForm(d.id),
+  compViaja: d => { const p = db.compPart.find(x => x.id === d.id); if (!p) return; if (p.viaja && pagadoComp(p, 'tras')) { toast('Ya pagó el traslado: anulá el cobro antes', 'err'); return; } p.viaja = !p.viaja; save(); render(); },
+  compQuitar: d => { const p = db.compPart.find(x => x.id === d.id); if (!p) return; if (pagadoComp(p, 'insc') || pagadoComp(p, 'tras')) { toast('Tiene pagos: anulalos en la caja antes', 'err'); return; } if (confirm('¿Quitar de la competencia?')) { db.compPart = db.compPart.filter(x => x !== p); save(); render(); } },
+  compCobrar: d => {
+    const p = db.compPart.find(x => x.id === d.id), c = p && competencia(p.compId), a = p && alumno(p.alumnoId); if (!c || !a) return;
+    const s = saldoComp(c, p, d.c), txt = `${d.c === 'insc' ? 'Inscripción' : 'Traslado'} · ${c.nombre}`;
+    cobroModal({ area: 'competencia', concepto: txt, alumnoId: a.id, items: [{ tipo: 'comp', partId: p.id, c: d.c, txt, monto: s }], total: s, editable: true, medios: M_BASIC });
+  },
+  /* almacén */
+  prodNuevo: () => prodForm(), prodEditar: d => prodForm(db.productos.find(p => p.id === d.id)),
+  prodBorrar: d => { const p = db.productos.find(x => x.id === d.id); if (p && confirm(`¿Eliminar "${p.nombre}"?`)) { db.productos = db.productos.filter(x => x !== p); save(); render(); } },
+  cartAdd: d => { const p = db.productos.find(x => x.id === d.id); if (!p) return; const l = ui.cart.find(x => x.pid === p.id); if (l) l.cant++; else ui.cart.push({ pid: p.id, nombre: p.nombre, precio: p.precio, cant: 1 }); render(); },
+  cartMas: d => { ui.cart[+d.i].cant++; render(); },
+  cartMenos: d => { const l = ui.cart[+d.i]; if (--l.cant <= 0) ui.cart.splice(+d.i, 1); render(); },
+  cartVaciar: () => { ui.cart = []; render(); },
+  ventaLibre: () => modal('Venta libre', `<div class="fgrid">${field('Descripción', `<input name="nombre" required>`, 'span2')}${field('Precio unitario ($)', `<input name="precio" type="number" min="1" required>`)}${field('Cantidad', `<input name="cant" type="number" min="1" value="1">`)}</div>`, { submit: 'Agregar', onSubmit: v => { ui.cart.push({ pid: null, nombre: v('nombre'), precio: +v('precio') || 0, cant: Math.max(1, +v('cant') || 1) }); } }),
+  cartCobrar: () => { if (!ui.cart.length) return; const items = ui.cart.map(l => ({ tipo: 'almacen', txt: `${l.cant} × ${l.nombre}`, monto: l.precio * l.cant })); cobroModal({ area: 'almacen', concepto: ui.cart.map(l => `${l.cant} ${l.nombre}`).join(', '), items, total: sum(items, i => i.monto), medios: M_BASIC, apply: () => { ui.cart = []; } }); },
+  /* muestras */
+  muestraNueva: () => muestraForm(), muestraEditar: d => muestraForm(muestra(d.id)),
+  muestraBorrar: d => { const m = muestra(d.id); if (!m) return; if (entradasDe(m.id).some(e => ix().muestra[e.id])) { toast('Tiene cobros registrados en caja', 'err'); return; } if (confirm(`¿Eliminar "${m.nombre}"?`)) { db.muestras = db.muestras.filter(x => x !== m); db.entradas = db.entradas.filter(e => e.muestraId !== m.id); save(); render(); } },
+  asignar: d => asignarForm(d.id), vendedorNuevo: d => vendedorForm(d.id),
+  vendioTodo: d => { const e = db.entradas.find(x => x.id === d.id); if (e) { e.vendidas = e.entregadas; save(); render(); } },
+  entradaBorrar: d => { const e = db.entradas.find(x => x.id === d.id); if (!e) return; if (ix().muestra[e.id]) { toast('Tiene cobros registrados en caja', 'err'); return; } if (confirm(`¿Quitar a ${nombreVendedor(e)}?`)) { db.entradas = db.entradas.filter(x => x !== e); save(); render(); } },
+  muestraCobrar: d => { const e = db.entradas.find(x => x.id === d.id), m = e && muestra(e.muestraId); if (!m) return; const s = deudaEntrada(e, m); cobroModal({ area: 'muestra', concepto: `Entradas ${m.nombre}`, persona: nombreVendedor(e), alumnoId: e.alumnoId, items: [{ tipo: 'muestra', entradaId: e.id, txt: `Rendición entradas · ${m.nombre}`, monto: s }], total: s, editable: true, medios: M_ALL }); },
+  /* configuración y exportaciones */
+  recepQuitar: d => { const n = db.config.recepcionistas[+d.i]; if (confirm(`¿Quitar a ${n}? Sus movimientos quedan registrados.`)) { db.config.recepcionistas.splice(+d.i, 1); save(); render(); } },
+  exportJSON: () => { db.config.ultimoBackup = new Date().toISOString(); save(); download(`andromeda-respaldo-${todayISO()}.json`, JSON.stringify(db, null, 1), 'application/json'); render(); toast('Copia descargada'); },
+  csvMovs: d => csv(`caja-${d.dia}.csv`, filasMovs(movsDia(d.dia))),
+  csvTodosMovs: () => csv(`movimientos-${todayISO()}.csv`, filasMovs(db.movs)),
+  csvCuotas: () => csv(`cuotas-${ui.mes}.csv`, [['Alumno', 'DNI', 'Inscripto en', 'Mes', 'Estado', 'Monto', 'Detalle'], ...filtrarCuotas(ui.mes).map(({ a, pago, monto }) => [nombreAl(a), a.dni, etiquetasAlumno(a).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim(), ui.mes, pago ? 'Pagó' : 'No pagó', monto, pago ? detallePago(pago).replace(/&[^;]+;/g, '') : ''])]),
+  csvAlumnos: () => csv(`alumnos-${todayISO()}.csv`, [['Apellido', 'Nombre', 'DNI', 'Edad', 'Teléfono', 'Responsable', 'Tel. responsable', 'Grupos', 'Academy', 'Clases abiertas', 'Box', 'Combo sin grupo', 'Cuota mensual', 'Inscripto', 'Inscripción', 'Inscripción pagada', 'Apto', 'Baja', 'Motivo baja'], ...db.alumnos.slice().sort(byName).map(a => [a.apellido, a.nombre, a.dni, edad(a.fechaNac), a.telefono, a.tutor, a.telTutor, schoolGroups(a).map(g => g.nombre).join(' / '), acadDe(a)?.nombre || '', a.ca ? 'Sí' : '', a.box ? 'Sí' : '', planSG(a.planSG)?.nombre || '', aplicar(cuotaMes(a, thisMonth()), 0, a.descuento), fmtDate(a.fechaInscripcion), a.insc.total, inscInfo(a).pagado, a.apto ? 'Sí' : 'No', a.fechaBaja ? fmtDate(a.fechaBaja) : '', a.motivoBaja || ''])]),
+  csvListas: () => csv(`listas-por-grupo-${todayISO()}.csv`, filasLista(gruposOrdenados())),
+  csvAsistMes: () => {
+    const mes = (ui.clTab === 'asist' && ui.asFecha ? ui.asFecha : todayISO()).slice(0, 7);
+    const rows = db.asist.filter(x => x.fecha.startsWith(mes)).sort((a, b) => a.fecha.localeCompare(b.fecha)).map(x => { const h = horario(x.horarioId); return [fmtDate(x.fecha), DIAS[diaSemana(x.fecha)], h?.hora || '', h ? TIPOS_H[h.tipo] : '', h?.estilo || '(clase eliminada)', h?.profesor || '', x.nombre, MODO_TXT[x.modo]]; });
+    csv(`asistencia-${mes}.csv`, [['Fecha', 'Día', 'Hora', 'Tipo', 'Clase', 'Profesor/a', 'Persona', 'Cómo asiste'], ...rows]);
+  },
+  csvComp: d => { const c = competencia(d.id); if (!c) return; csv(`competencia-${norm(c.nombre).replace(/\W+/g, '-')}.csv`, [['Alumno', 'DNI', 'Grupo', 'Inscripción pagada', 'Debe inscripción', 'Viaja', 'Traslado pagado', 'Debe traslado'], ...partsDe(c.id).map(p => { const a = alumno(p.alumnoId); return a ? [nombreAl(a), a.dni, schoolGroups(a).map(g => g.nombre).join(' / '), pagadoComp(p, 'insc'), saldoComp(c, p, 'insc'), p.viaja ? 'Sí' : 'No', pagadoComp(p, 'tras'), saldoComp(c, p, 'tras')] : null; }).filter(Boolean)]); },
+  csvReporte: () => {
+    const R = datosReporte(), rows = [[`Reporte Andrómeda · ${R.nombre}`], [], ['RECAUDACIÓN'], ['Medio', 'Monto']];
+    ['Efectivo', 'Mercado Pago', 'Transferencia'].forEach(m => rows.push([m, sum(R.ing.filter(x => x.medio === m), x => x.monto)]));
+    rows.push(['Total', sum(R.ing, x => x.monto)], ['Egresos', -sum(R.eg, x => x.monto)], [], ['Sector', 'Monto']);
+    Object.keys(AREAS).filter(k => k !== 'egreso').forEach(k => rows.push([AREAS[k], sum(R.ing.filter(x => x.area === k), x => x.monto)]));
+    rows.push([], ['BAJAS'], ['Alumno', 'Fecha', 'Motivo']); R.bajas.forEach(a => rows.push([nombreAl(a), fmtDate(a.fechaBaja), a.motivoBaja || '']));
+    R.salidas.forEach(c => rows.push([nombreAl(alumno(c.alumnoId)), fmtDate(c.fecha), `Salió de ${c.quitados.map(id => grupo(id)?.nombre || '').join(', ')}`]));
+    rows.push([], ['ALTAS'], ['Alumno', 'Fecha']); R.altas.forEach(a => rows.push([nombreAl(a), fmtDate(a.fechaInscripcion)]));
+    rows.push([], ['ADEUDAN'], ['Alumno', 'Meses', 'Inscripción', 'Total']); R.deudores.forEach(x => { const si = x.i.vence && thisMonth() < x.i.vence ? 0 : x.i.saldo; rows.push([nombreAl(x.a), x.d.map(d => fmtMonthShort(d.mes)).join(' '), si, sum(x.d, d => d.monto) + si]); });
+    csv(`reporte-${R.d}-a-${R.h}.csv`, rows);
+  },
+  demo: () => { if (confirm('Esto reemplaza TODOS los datos por datos de ejemplo. ¿Continuar?')) { db = cargarDemo(); save(); location.hash = 'caja'; render(); } },
+  borrarTodo: () => { if (prompt('Se borran todos los datos de esta computadora. Escribí BORRAR para confirmar.') === 'BORRAR') { db = emptyDb(); save(); render(); toast('Datos borrados'); } },
+};
+const filasMovs = ms => [['Fecha', 'Hora', 'Atendió', 'Sector', 'Persona', 'Detalle', 'Medio', 'Comprobante', 'Monto', 'Anulado'], ...ms.map(m => [fmtDate(m.dia), m.hora, m.recep, AREAS[m.area] || m.area, m.persona, m.concepto, m.medio, compTxt(m), m.monto, m.anulado ? `Sí: ${m.anulado.motivo}` : ''])];
+const filasLista = gs => [['Grupo', 'Categoría', 'Apellido', 'Nombre', 'DNI', 'Edad', 'Teléfono', 'Responsable', 'Adicionales', 'Cuota ' + fmtMonthShort(thisMonth()), 'Inscripción'], ...gs.flatMap(g => integrantes(g.id).map(a => [g.nombre, CATS[g.categoria], a.apellido, a.nombre, a.dni, edad(a.fechaNac), a.telefono || a.telTutor, a.tutor, [a.ca ? 'Clases abiertas' : '', a.box ? 'Box' : '', a.acad && g.categoria !== 'academy' ? 'Academy' : ''].filter(Boolean).join(' + '), pagoDe(a.id, thisMonth()) ? 'Pagó' : 'Debe', inscInfo(a).saldo ? `Debe ${inscInfo(a).saldo}` : 'Pagada']))];
+const CH = {
+  ui: el => { if ((el.type === 'month' || el.type === 'date') && !el.value) return; ui[el.dataset.key] = el.value; render(); },
+  recep: el => { recep = el.value; localStorage.setItem(RECEP_KEY, recep); render(); if (recep) toast(`Atiende: ${recep}`); },
+  cobItem: el => { ui.cobSel[el.dataset.key] = el.checked; render(); },
+  cobInsc: el => { ui.cobInsc = el.value; ui.cobSel.i = true; render(); },
+  config: el => { if (!el.value) return; db.config[el.dataset.key] = el.type === 'number' ? +el.value : el.value; save(); render(); toast('Guardado'); },
+  cfg: el => { const k = el.dataset.k, v = Math.max(0, +el.value || 0); if (k.startsWith('combo.')) db.config.combos[k.slice(6)] = v; else db.config[k] = v; save(); render(); toast('Guardado'); },
+  tramo: el => { const T = tramosOrd(), t = T[+el.dataset.i]; if (!t) return; t[el.dataset.k] = el.dataset.k === 'hasta' ? Math.min(31, Math.max(1, Math.round(+el.value || 1))) : +el.value || 0; db.config.tramos = T.sort((x, y) => x.hasta - y.hasta); save(); render(); toast('Guardado'); },
+  entrada: el => { const e = db.entradas.find(x => x.id === el.dataset.id); if (!e) return; e[el.dataset.f] = Math.max(0, Math.round(+el.value || 0)); if (e.vendidas > e.entregadas) e.entregadas = e.vendidas; save(); render(); },
+  importar: el => {
+    const f = el.files[0]; if (!f) return;
+    const rd = new FileReader();
+    rd.onload = () => {
+      try {
+        const d = JSON.parse(rd.result);
+        if (!Array.isArray(d.grupos) || !Array.isArray(d.alumnos)) throw new Error('El archivo no es una copia de Andrómeda.');
+        if (!confirm(`Se reemplazan los datos actuales por la copia (${d.alumnos.length} alumnos). ¿Continuar?`)) return;
+        db = normalize(d); save(); render(); toast('Copia restaurada');
+      } catch (err) { toast('No se pudo leer el archivo: ' + err.message, 'err'); }
+    };
+    rd.readAsText(f); el.value = '';
+  },
+};
+const IN = { ui: el => { ui[el.dataset.key] = el.value; render(); } };
+const FORMS = {
+  inscribir: f => {
+    if (!f.reportValidity()) return;
+    const fd = new FormData(f), a = leerAlumno(fd);
+    if (!validarAlumno(a)) return;
+    const n = { id: uid(), ...a, fechaBaja: '' };
+    db.alumnos.push(n); save();
+    toast(`${a.nombre} ${a.apellido} quedó inscripto/a`);
+    if (fd.get('cobrarYa')) irCobrar(n.id); else { render(); window.scrollTo({ top: 0, behavior: 'smooth' }); }
+  },
+  asist: f => agregarAsistente(f.elements.h.value, f.elements.nombre.value),
+  recepAdd: f => {
+    const n = f.elements.nombre.value.trim(); if (!n) return;
+    if (db.config.recepcionistas.includes(n)) { toast('Ya está en la lista', 'err'); return; }
+    db.config.recepcionistas.push(n); if (!recep) { recep = n; localStorage.setItem(RECEP_KEY, n); }
+    save(); render(); setTimeout(() => $('[data-form=recepAdd] input')?.focus(), 0);
+  },
+};
+
+/* ---------- Render ---------- */
+const VIEWS = { caja: vCaja, cobrar: vCobrar, panel: vPanel, reportes: vReportes, alumnos: vAlumnos, cuotas: vCuotas, aldia: vAlDia, grupos: vGrupos, clases: vClases, competencias: vCompetencias, muestras: vMuestras, academy: vAcademy, talleres: vTalleres, almacen: vAlmacen, config: vConfig };
+function render() {
+  const r = VIEWS[location.hash.slice(1)] ? location.hash.slice(1) : 'caja';
+  $$('.nav a').forEach(a => a.classList.toggle('active', a.getAttribute('href') === '#' + r));
+  const act = document.activeElement, fid = act && act.id && $('#main').contains(act) ? act.id : null;
+  let sel = null; try { sel = act.selectionStart; } catch (e) { /* no aplica */ }
+  $('#main').innerHTML = VIEWS[r]();
+  if (fid) { const el = document.getElementById(fid); if (el) { el.focus(); try { if (sel != null) el.setSelectionRange(sel, sel); } catch (e) { /* no aplica */ } } }
+  const ins = $('form[data-form=inscribir]'); if (ins) previewAlumno(ins);
+  const rs = db.config.recepcionistas;
+  $('#sideRecep').innerHTML = `<span>Atiende</span><select id="recepSel" data-ch="recep">${opts([['', rs.length ? '— Elegí tu nombre —' : '(cargar en Configuración)'], ...rs.map(n => [n, n])], rs.includes(recep) ? recep : '')}</select>`;
+  const c = cajaDe(todayISO());
+  $('#sideFoot').innerHTML = `Caja de hoy: <strong>${!c ? 'sin abrir' : c.cerrada ? 'cerrada' : 'abierta'}</strong><br>Efectivo: ${money(resumenCaja(todayISO()).esperado)}`;
+}
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-act]'); if (!el) return;
+  const fn = ACT[el.dataset.act]; if (!fn) return;
+  e.preventDefault(); fn(el.dataset, el);
+});
+document.addEventListener('change', e => { const el = e.target.closest('[data-ch]'); if (el && CH[el.dataset.ch]) CH[el.dataset.ch](el); });
+document.addEventListener('input', e => {
+  const el = e.target.closest('[data-in]'); if (el && IN[el.dataset.in]) IN[el.dataset.in](el);
+  const f = e.target.closest('form[data-form=inscribir]'); if (f) previewAlumno(f);
+});
+document.addEventListener('submit', e => { const f = e.target.closest('form[data-form]'); if (!f) return; e.preventDefault(); FORMS[f.dataset.form](f); });
+document.addEventListener('reset', e => { const f = e.target.closest('form[data-form=inscribir]'); if (f) setTimeout(() => previewAlumno(f), 0); });
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+window.addEventListener('storage', e => { if (e.key === KEY) { db = load(); render(); } });
+save();
+render();

@@ -1,0 +1,10 @@
+# Datos reales (alumnos, pagos): NUNCA subir
+respaldo*.json
+andromeda-respaldo-*.json
+*.csv
+
+# Paquete generado para instalar
+*.zip
+
+# Configuración local del editor
+.claude/

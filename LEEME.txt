@@ -1,0 +1,24 @@
+﻿ANDRÓMEDA · RECEPCIÓN
+=====================
+
+INSTALAR (en la computadora de recepción)
+1. Clic derecho en el ZIP > "Extraer todo..." > Extraer.
+2. Entrá a la carpeta extraída y hacé doble clic en INSTALAR.bat
+   (si Windows muestra un aviso azul: "Más información" > "Ejecutar de todas formas").
+3. Listo: aparece el ícono "Andrómeda Recepción" en el escritorio y en el menú Inicio.
+   Para tenerla a mano: clic derecho en el ícono > Anclar a la barra de tareas.
+
+ACTUALIZAR A UNA VERSIÓN NUEVA
+Repetí los mismos pasos con el ZIP nuevo. Los datos cargados se conservan.
+
+PRIMER USO
+1. Configuración: cargá los nombres de las personas de recepción.
+2. Configuración / Grupos / Academy: cargá precios de inscripción, cuotas,
+   categorías Full y Middle y especializaciones.
+3. Si ya tenías datos en otra computadora: allá "Configuración > Descargar copia",
+   y acá "Configuración > Restaurar desde archivo...".
+
+MUY IMPORTANTE
+Los datos quedan guardados SOLO en esa computadora. Descargá una copia de
+seguridad seguido (Configuración > Descargar copia) y guardala en otro lado.
+No hace falta internet para usar la app.
