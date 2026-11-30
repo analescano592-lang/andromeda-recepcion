@@ -49,6 +49,7 @@ const M_ALL = ['Efectivo', 'Transferencia', 'Mercado Pago'];
 const DENOM = [20000, 10000, 2000, 1000, 500, 200, 100, 50];
 
 /* ---------- Datos ---------- */
+const APP_VERSION = '2026.11.30-b';
 const KEY = 'andromeda-admin-v1';
 const RECEP_KEY = 'andromeda-recep';
 const defTramos = () => [{ hasta: 5, pct: -10 }, { hasta: 10, pct: -5 }, { hasta: 15, pct: 0 }];
@@ -133,7 +134,9 @@ function normalize(d) {
   if (!Array.isArray(d.config.tramos) || !d.config.tramos.length) d.config.tramos = defTramos();
   delete d.config.venc;
   d.grupos.forEach(g => { g.precios = g.precios || []; g.inscripcion = +g.inscripcion || 0; if (g.categoria === 'academy') { g.precioGrupo = +g.precioGrupo || 0; g.precioGrupoCA = +g.precioGrupoCA || 0; } });
-  if (!d.grupos.some(g => g.categoria === 'academy')) d.grupos.push(...academySeed());
+  // Las categorías de Academy de ejemplo sólo se agregan a datos de versiones viejas que no tenían Academy.
+  // Si el usuario borró todas a propósito, NO se vuelven a crear.
+  if (ver < 4 && !d.grupos.some(g => g.categoria === 'academy')) d.grupos.push(...academySeed());
   migrarPrecios(d);
   if (!Array.isArray(d.config.tramos) || d.config.tramos.length !== 3) d.config.tramos = defTramos();
   const cicloHoy = cicloAnioEn(d.ciclos, todayISO());
@@ -2198,7 +2201,7 @@ function render() {
     <span style="margin-top:6px">Fecha de trabajo</span><input type="date" id="fechaOpSel" data-ch="fechaOp" value="${hoy()}" max="${todayISO()}" class="${esRetro() ? 'retro' : ''}">${esRetro() ? '<button class="lnk side-hoy" data-act="fechaHoy">Volver a hoy</button>' : ''}
     ${(() => { const u = undoStack[undoStack.length - 1]; return `<button class="btn-undo" data-act="deshacer" ${u ? '' : 'disabled'} title="${u ? esc('Deshacer: ' + u.label) : 'No hay acciones para deshacer'}">↶ Deshacer${u ? `<small>${esc(u.label.length > 42 ? u.label.slice(0, 40) + '…' : u.label)}</small>` : ''}</button>`; })()}`;
   const c = cajaDe(todayISO());
-  $('#sideFoot').innerHTML = `Caja de hoy: <strong>${!c ? 'sin abrir' : c.cerrada ? 'cerrada' : 'abierta'}</strong><br>Efectivo: ${money(resumenCaja(todayISO()).esperado)}`;
+  $('#sideFoot').innerHTML = `Caja de hoy: <strong>${!c ? 'sin abrir' : c.cerrada ? 'cerrada' : 'abierta'}</strong><br>Efectivo: ${money(resumenCaja(todayISO()).esperado)}<br><span style="opacity:.7">Versión ${APP_VERSION}</span>`;
 }
 
 /** Nombre que se muestra en “Deshacer” para cada tipo de acción. */
