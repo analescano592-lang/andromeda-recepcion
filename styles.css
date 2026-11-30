@@ -162,6 +162,16 @@ span.cell{display:inline-grid;place-items:center;cursor:default}
 .tramos div.hl{background:var(--brand);color:#fff}
 .tramos span{font-size:11.5px;opacity:.85}.tramos strong{font-size:15px}
 
+/* ----- Fecha de trabajo / retroactivo ----- */
+.side-recep input[type=date]{background:#fff;border:0;border-radius:7px;padding:6px 8px;font-weight:600;color:var(--ink)}
+.side-recep input.retro{outline:3px solid var(--accent)}
+.side-hoy{color:#ffd9b0!important;text-align:left;padding:2px 0!important}
+.banner.retro-b{background:var(--accent-soft);color:#7a3d06;border:1px solid #f6d6b4}
+.tramos small{font-size:10.5px;opacity:.8}
+.mini-sel{border:1px solid var(--line);border-radius:6px;padding:3px 4px;font-size:12px}
+.num.wide{width:96px}
+.tarifa-t tr.sep td{background:var(--soft);font-weight:700;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
+
 /* ----- Clases abiertas / box ----- */
 .clases{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:14px}
 .clase{margin:0;display:flex;flex-direction:column;gap:8px;border-top:4px solid var(--brand)}
