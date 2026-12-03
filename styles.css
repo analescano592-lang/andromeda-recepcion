@@ -176,6 +176,15 @@ span.cell{display:inline-grid;place-items:center;cursor:default}
 .btn-undo small{font-weight:400;font-size:11px;color:#f3d9ea;line-height:1.25}
 .btn-undo:hover:not(:disabled){background:rgba(255,255,255,.24)}
 .btn-undo:disabled{opacity:.45;cursor:default}
+.side-admin{margin-top:8px;background:rgba(0,0,0,.18);border:1px dashed rgba(255,255,255,.35);color:#fff;border-radius:8px;padding:6px 9px;cursor:pointer;text-align:left;font-weight:600;font-size:12.5px}
+.side-admin.on{border-style:solid;border-color:var(--accent);cursor:default;display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+.side-admin .lnk{color:#ffd9b0;margin-left:auto}
+.oculto{letter-spacing:1px;color:var(--muted)}
+.bloqueo{text-align:center;padding:40px 20px}
+.bloqueo .candado{font-size:42px}
+.bloqueo h3{margin:8px 0 4px}
+.admin-card{border-left:4px solid var(--brand)}
+.codigo-rec{font:700 28px/1.2 ui-monospace,Consolas,monospace;letter-spacing:3px;text-align:center;background:var(--accent-soft);border:2px dashed var(--accent);border-radius:12px;padding:16px;margin:12px 0;user-select:all}
 .add-mes{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;padding:8px 10px;border:1px dashed var(--line);border-radius:10px}
 .add-mes input{border:1px solid var(--line);border-radius:7px;padding:5px 8px}
 .cp-t td{vertical-align:middle}

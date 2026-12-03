@@ -49,7 +49,7 @@ const M_ALL = ['Efectivo', 'Transferencia', 'Mercado Pago'];
 const DENOM = [20000, 10000, 2000, 1000, 500, 200, 100, 50];
 
 /* ---------- Datos ---------- */
-const APP_VERSION = '2026.11.30-b';
+const APP_VERSION = '2026.12.01';
 const KEY = 'andromeda-admin-v1';
 const RECEP_KEY = 'andromeda-recep';
 const defTramos = () => [{ hasta: 5, pct: -10 }, { hasta: 10, pct: -5 }, { hasta: 15, pct: 0 }];
@@ -579,7 +579,7 @@ function modal(title, body, o = {}) {
     const fd = new FormData(f), v = k => String(fd.get(k) ?? '').trim();
     marcarAccion(o.accion || title);
     if (o.onSubmit(v, fd, f) === false) { accionActual = null; return; }
-    dlg.close(); save(); render();
+    dlg.close(); save({ sinDeshacer: !!o.sinDeshacer }); render();
     if (o.after) o.after();
   };
   if (o.onInput) { f.addEventListener('input', e => o.onInput(f, e)); f.addEventListener('change', e => o.onInput(f, e)); o.onInput(f, null); }
@@ -612,8 +612,8 @@ function irCobrar(aid) { ui.cobAl = aid; ui.cobInit = null; ui.cobQ = ''; if ($(
    ===================================================================== */
 function vCaja() {
   const hoyR = todayISO(), dia = ui.cajaDia || hoy(), esHoy = dia === hoyR, enTrabajo = dia === hoy();
-  const vista = ui.cajaVista === 'mes' ? 'mes' : 'dia';
-  const tabs = chipsUi('cajaVista', [['dia', 'Caja por día'], ['mes', 'Resumen del mes']]);
+  const vista = ui.cajaVista === 'mes' && esAdmin() ? 'mes' : 'dia';
+  const tabs = esAdmin() ? chipsUi('cajaVista', [['dia', 'Caja por día'], ['mes', 'Resumen del mes']]) : '';
   const avisos = `${db.cajas.filter(x => !x.cerrada && x.dia < hoyR).map(x => `<div class="banner err-b"><span>La caja del ${fmtDate(x.dia)} quedó abierta sin cerrar.</span><button class="btn sm" data-act="cerrarCaja" data-dia="${x.dia}">Cerrarla</button></div>`).join('')}
   ${!db.config.recepcionistas.length ? `<div class="banner"><span>Cargá los nombres de las personas de recepción para empezar.</span><a class="btn sm" href="#config">Ir a Configuración</a></div>` : ''}`;
   if (vista === 'mes') return head('Caja · resumen del mes', 'Ingresos y movimientos de cualquier mes, día por día', `${monthNav('cajaMes')}<button class="btn" data-act="csvMovsMes">Exportar el mes (CSV)</button>`) + tabs + avisos + vCajaMes(ui.cajaMes);
@@ -655,14 +655,15 @@ function vCaja() {
         <td class="actions">${m.monto > 0 ? `<button class="lnk" data-act="recibo" data-id="${m.id}">Comprobante</button>` : ''}${m.anulado ? '' : `<button class="lnk" data-act="movEditar" data-id="${m.id}">Corregir</button><button class="lnk del" data-act="anularMov" data-id="${m.id}">Anular</button>`}</td></tr>`).join('')}
     </tbody></table></div>` : empty('No hay movimientos en este día.')}
   </section>
-  <section class="card"><div class="card-h"><h3>Historial de cajas</h3></div>
+  ${esAdmin() ? `<section class="card"><div class="card-h"><h3>Historial de cajas</h3></div>
     ${hist.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Día</th><th>Abrió</th><th class="r">Inicial</th><th class="r">Cobros efectivo</th><th class="r">Egresos</th><th class="r">Debía haber</th><th class="r">Contado</th><th class="r">Diferencia</th><th class="r">Mercado Pago</th><th>Cerró</th></tr></thead><tbody>
       ${hist.map(x => { const s = resumenCaja(x.dia); return `<tr><td><a href="#" data-act="setui" data-key="cajaDia" data-val="${x.dia}">${fmtDate(x.dia)}</a></td><td>${esc(x.abre)}</td><td class="r">${money(x.inicial)}</td><td class="r">${money(s.ingresosEf)}</td><td class="r">${money(s.egresos)}</td><td class="r">${money(s.esperado)}</td><td class="r">${x.cerrada ? money(x.contado) : '—'}</td><td class="r">${x.cerrada ? (x.contado - s.esperado === 0 ? badge('0', 'ok') : badge((x.contado - s.esperado > 0 ? '+' : '') + money(x.contado - s.esperado), 'err')) : badge('Abierta', 'warn')}</td><td class="r">${money(s.mp)}</td><td>${esc(x.cierra || '')}</td></tr>`; }).join('')}
     </tbody></table></div>` : empty('Todavía no se abrió ninguna caja.')}
-  </section>`;
+  </section>` : ''}`;
 }
 /** Resumen de caja de un mes completo, día por día (los días sin caja también se pueden completar). */
 function vCajaMes(mes) {
+  if (!esAdmin()) return bloqueado('Caja · resumen del mes', 'El resumen de caja del mes');
   const [y, mo] = mes.split('-').map(Number), ult = new Date(y, mo, 0).getDate(), hoyR = todayISO();
   const dias = Array.from({ length: ult }, (_, i) => `${mes}-${pad(i + 1)}`).filter(d => d <= hoyR);
   const filas = dias.map(d => ({ d, r: resumenCaja(d) })).filter(x => x.r.c || x.r.ms.length || diaSemana(x.d) !== 0);
@@ -917,8 +918,8 @@ function vPanel() {
   ${db.alumnos.length && dias > 7 ? `<div class="banner"><span>${db.config.ultimoBackup ? `La última copia de seguridad es del ${fmtDate(db.config.ultimoBackup.slice(0, 10))}.` : 'Todavía no se hizo ninguna copia de seguridad.'}</span><button class="btn sm" data-act="exportJSON">Descargar copia</button></div>` : ''}
   <div class="kpis">
     ${kpi('Alumnos activos', activos.length, `Grupos ${activos.filter(a => schoolGroups(a).length).length} · Academy ${activos.filter(a => a.acad).length} · Sin grupo ${activos.filter(a => sinGrupo(a)).length}`, 'acc')}
-    ${kpi('Cuotas cobradas del mes', money(sum(pagadas, c => c.monto)), `${pagadas.length} de ${cs.length}`, 'ok')}
-    ${kpi('Cuotas pendientes del mes', money(sum(pend, c => c.monto)), `${pend.length} sin pagar`, pend.length ? 'warn' : '')}
+    ${kpi('Cuotas cobradas del mes', plata(sum(pagadas, c => c.monto)), `${pagadas.length} de ${cs.length}`, 'ok')}
+    ${kpi('Cuotas pendientes del mes', plata(sum(pend, c => c.monto)), `${pend.length} sin pagar`, pend.length ? 'warn' : '')}
     ${kpi('2do pago de inscripción pendiente', inscPend.length, money(sum(inscPend, a => inscInfo(a).saldo)), inscPend.length ? 'err' : '')}
   </div>
   <div class="grid2">
@@ -965,6 +966,7 @@ function datosReporte() {
   return { d, h, nombre, ms, ing, eg, bajas, salidas, altas, deudores };
 }
 function vReportes() {
+  if (!esAdmin()) return bloqueado('Reportes', 'La recaudación de la semana, del mes y los reportes con totales');
   const R = datosReporte();
   const porMedio = ['Efectivo', 'Mercado Pago', 'Transferencia'].map(m => ({ l: m, v: sum(R.ing.filter(x => x.medio === m), x => x.monto), c: MEDIO_COL[m] }));
   const porArea = Object.keys(AREAS).filter(k => k !== 'egreso').map(k => ({ l: AREAS[k], v: sum(R.ing.filter(x => x.area === k), x => x.monto), c: AREA_COL[k] }));
@@ -1092,8 +1094,8 @@ function vAcademy() {
   <div class="kpis">
     ${kpi('Estudiantes activos', total, cats.map(g => `${g.nombre} ${integrantes(g.id).length}`).join(' · '), 'acc')}
     ${kpi('También en un grupo', est.filter(a => schoolGroups(a).length).length, 'con precio especial')}
-    ${kpi(`Cobrado ${fmtMonthShort(mes)}`, money(sum(pg, c => c.monto)), `${pg.length} de ${cs.length} cuotas`, 'ok')}
-    ${kpi('Falta cobrar', money(sum(np, c => c.monto)), `${np.length} cuota(s)`, np.length ? 'warn' : '')}
+    ${kpi(`Cobrado ${fmtMonthShort(mes)}`, plata(sum(pg, c => c.monto)), `${pg.length} de ${cs.length} cuotas`, 'ok')}
+    ${kpi('Falta cobrar', plata(sum(np, c => c.monto)), `${np.length} cuota(s)`, np.length ? 'warn' : '')}
   </div>
   <div class="grid2">
     <section class="card"><div class="card-h"><h3>Categorías y precios</h3></div>
@@ -1304,8 +1306,8 @@ function vCuotas() {
   return `${head('Cuotas', `Quién pagó y quién no · ${fmtMonth(mes)}`, `${monthNav('mes')}<a class="btn" href="#aldia">Ponerse al día</a><button class="btn" data-act="csvCuotas">Exportar (CSV)</button>`)}
   ${chipsUi('cTipo', [['', 'Todos'], ['school', 'Grupos'], ['academy', 'Academy'], ['sg', 'Sin grupo']])}
   <div class="kpis">
-    ${kpi('Pagaron', `${pag.length}`, money(sum(pag, c => c.monto)), 'ok')}
-    ${kpi('No pagaron', `${pend.length}`, `${money(sum(pend, c => c.monto))} si pagan hoy`, pend.length ? 'warn' : '')}
+    ${kpi('Pagaron', `${pag.length}`, plata(sum(pag, c => c.monto)), 'ok')}
+    ${kpi('No pagaron', `${pend.length}`, `${plata(sum(pend, c => c.monto))} si pagan hoy`, pend.length ? 'warn' : '')}
     ${kpi('Cumplimiento', (cs.length ? Math.round(pag.length / cs.length * 100) : 0) + '%', `${cs.length} cuota(s)`, 'acc')}
     ${mes === mesTrabajo() ? kpi(esRetro() ? `Precio al ${fmtDate(hoy())}` : 'Precio de hoy', tramoDe(mes).label.split(' (')[0], tramoDe(mes).key === 'rec' ? `cuota normal + ${db.config.recargo}%` : tramoDias(+tramoDe(mes).key)) : ''}
   </div>
@@ -1378,7 +1380,7 @@ function vMigrar() {
       <div class="vhead-actions" style="align-self:flex-end"><button class="btn sm" data-act="cpTodos">Tildar todos los pendientes</button><button class="btn sm" data-act="cpNinguno">Destildar</button></div>
     </div>
     <div class="kpis" style="margin:0 0 12px">
-      ${kpi(`Pagaron ${fmtMonth(mes)}`, pagos.length, money(sum(pagos, a => pagoDe(a.id, mes).monto)), 'ok')}
+      ${kpi(`Pagaron ${fmtMonth(mes)}`, pagos.length, plata(sum(pagos, a => pagoDe(a.id, mes).monto)), 'ok')}
       ${kpi('Pendientes', pend.length, 'los que no tildes siguen como pendientes', pend.length ? 'warn' : '')}
       ${kpi('Para registrar ahora', sel.length, money(sum(sel, x => x.f.importe)), 'acc')}
     </div>
@@ -1472,10 +1474,124 @@ function deshacerUltima() {
   if (!prev || !Array.isArray(prev.grupos) || !Array.isArray(prev.alumnos)) { toast('No se puede deshacer esta acción de forma segura (la copia está dañada). No se cambió nada.', 'err'); return; }
   const registro = [...(db.deshechos || []), { ts: new Date().toISOString(), recep, accion: u.label, hecha: u.ts }];
   undoStack.pop(); persistirDeshacer();
+  const credenciales = db.config.admin;   // el acceso de administración no se revierte con "Deshacer"
   db = normalize(prev); db.deshechos = registro.slice(-200);
+  if (credenciales) db.config.admin = credenciales; else delete db.config.admin;
   save({ sinDeshacer: true }); ui.cobInit = null; render();
   toast(`Deshecho: ${u.label}`);
 }
+/* =====================================================================
+   ROLES: ACCESO DE ADMINISTRACIÓN (JEFA)
+   Sólo con usuario y contraseña se ven los totales del mes y de la semana.
+   La contraseña no se guarda: se guarda su huella (SHA-256 con sal).
+   ===================================================================== */
+/** SHA-256 en JavaScript puro (funciona también al abrir la app como archivo). */
+function sha256(texto) {
+  const ascii = unescape(encodeURIComponent(texto));
+  const rr = (v, n) => (v >>> n) | (v << (32 - n)), maxWord = Math.pow(2, 32);
+  const words = [], bitLen = ascii.length * 8;
+  let hash = [], k = [], primos = 0, msg = ascii, res = '';
+  const comp = {};
+  for (let c = 2; primos < 64; c++) {
+    if (!comp[c]) { for (let i = 0; i < 313; i += c) comp[i] = c; hash[primos] = (Math.pow(c, .5) * maxWord) | 0; k[primos++] = (Math.pow(c, 1 / 3) * maxWord) | 0; }
+  }
+  msg += '\x80'; while (msg.length % 64 - 56) msg += '\x00';
+  for (let i = 0; i < msg.length; i++) words[i >> 2] |= msg.charCodeAt(i) << ((3 - i) % 4) * 8;
+  words[words.length] = (bitLen / maxWord) | 0; words[words.length] = bitLen;
+  for (let j = 0; j < words.length;) {
+    const w = words.slice(j, j += 16), old = hash; hash = hash.slice(0, 8);
+    for (let i = 0; i < 64; i++) {
+      const w15 = w[i - 15], w2 = w[i - 2], a = hash[0], e = hash[4];
+      const t1 = hash[7] + (rr(e, 6) ^ rr(e, 11) ^ rr(e, 25)) + ((e & hash[5]) ^ (~e & hash[6])) + k[i]
+        + (w[i] = i < 16 ? w[i] : (w[i - 16] + (rr(w15, 7) ^ rr(w15, 18) ^ (w15 >>> 3)) + w[i - 7] + (rr(w2, 17) ^ rr(w2, 19) ^ (w2 >>> 10))) | 0);
+      const t2 = (rr(a, 2) ^ rr(a, 13) ^ rr(a, 22)) + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+      hash = [(t1 + t2) | 0].concat(hash); hash[4] = (hash[4] + t1) | 0;
+    }
+    for (let i = 0; i < 8; i++) hash[i] = (hash[i] + old[i]) | 0;
+  }
+  for (let i = 0; i < 8; i++) for (let j = 3; j + 1; j--) { const b = (hash[i] >> (j * 8)) & 255; res += (b < 16 ? '0' : '') + b.toString(16); }
+  return res;
+}
+const huella = (sal, clave) => { let h = sal + ':' + clave; for (let i = 0; i < 1500; i++) h = sha256(sal + h); return h; };
+const nuevaSal = () => Array.from({ length: 16 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+const codigoRecuperacion = () => { const L = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; let s = ''; for (let i = 0; i < 10; i++) s += L[Math.floor(Math.random() * L.length)]; return s.slice(0, 5) + '-' + s.slice(5); };
+
+const SESION_KEY = 'andromeda-sesion-admin', INACTIVIDAD_MIN = 15;
+let sesionAdmin = (() => { try { const s = JSON.parse(sessionStorage.getItem(SESION_KEY)); return s && s.hasta > Date.now() ? s : null; } catch (e) { return null; } })();
+const cuentaAdmin = () => db.config.admin && db.config.admin.hash ? db.config.admin : null;
+const hayAdmin = () => !!cuentaAdmin();
+/** Puede ver totales del mes/semana: la jefa con sesión iniciada (o todos, si todavía no se creó el acceso). */
+const esAdmin = () => !hayAdmin() || !!(sesionAdmin && sesionAdmin.usuario === cuentaAdmin().usuario && sesionAdmin.hasta > Date.now());
+function guardarSesion() { if (sesionAdmin) { sesionAdmin.hasta = Date.now() + INACTIVIDAD_MIN * 60000; try { sessionStorage.setItem(SESION_KEY, JSON.stringify(sesionAdmin)); } catch (e) { /* ignorar */ } } }
+function cerrarSesion(motivo) { sesionAdmin = null; try { sessionStorage.removeItem(SESION_KEY); } catch (e) { /* ignorar */ } if ($('#dlg').open) $('#dlg').close(); render(); toast(motivo || 'Sesión de administración cerrada'); }
+/** Monto que sólo ve la administración. */
+const plata = n => esAdmin() ? money(n) : '<span class="oculto" title="Sólo administración">$ ••••</span>';
+function bloqueado(titulo, que) {
+  return `${head(titulo)}<section class="card bloqueo"><div class="candado">🔒</div><h3>Sólo para administración</h3><p class="muted">${que} se ve únicamente ingresando con el usuario y la contraseña de administración.</p><button class="btn primary" data-act="loginAdmin">Ingresar como administración</button></section>`;
+}
+function loginForm(despues) {
+  const c = cuentaAdmin(); if (!c) return;
+  modal('Ingreso de administración', `<div class="fgrid">
+    ${field('Usuario', `<input name="usuario" autocomplete="username" required>`)}
+    ${field('Contraseña', `<input name="clave" type="password" autocomplete="current-password" required>`)}
+  </div><p class="small"><a href="#" data-act="recuperarAdmin">Olvidé la contraseña</a></p>`, {
+    submit: 'Ingresar',
+    onSubmit: v => {
+      if (norm(v('usuario')) !== norm(c.usuario) || huella(c.sal, v('clave')) !== c.hash) { toast('Usuario o contraseña incorrectos', 'err'); return false; }
+      sesionAdmin = { usuario: c.usuario, hasta: 0 }; guardarSesion(); toast(`Hola, ${c.usuario}`);
+    },
+    after: despues
+  });
+}
+function crearAdminForm() {
+  if (hayAdmin() && !esAdmin()) return loginForm();
+  const c = cuentaAdmin();
+  modal(c ? 'Cambiar usuario o contraseña de administración' : 'Crear acceso de administración', `<p class="muted" style="margin-top:0">${c ? 'Escribí los datos nuevos.' : 'Con este usuario y contraseña, sólo la administración (la jefa) va a poder ver los totales del mes y de la semana.'}</p>
+    <div class="fgrid">
+      ${field('Usuario', `<input name="usuario" required value="${esc(c?.usuario || '')}" autocomplete="username">`, 'span2')}
+      ${field('Contraseña (mínimo 6 caracteres)', `<input name="clave" type="password" required autocomplete="new-password">`)}
+      ${field('Repetir contraseña', `<input name="clave2" type="password" required autocomplete="new-password">`)}
+    </div>`, {
+    submit: c ? 'Guardar' : 'Crear acceso', sinDeshacer: true,
+    onSubmit: v => {
+      if (v('usuario').length < 2) { toast('Escribí un usuario', 'err'); return false; }
+      if (v('clave').length < 6) { toast('La contraseña tiene que tener al menos 6 caracteres', 'err'); return false; }
+      if (v('clave') !== v('clave2')) { toast('Las contraseñas no coinciden', 'err'); return false; }
+      const sal = nuevaSal(), cod = c?.recSal ? null : codigoRecuperacion(), recSal = c?.recSal || nuevaSal();
+      db.config.admin = { usuario: v('usuario'), sal, hash: huella(sal, v('clave')), recSal, recHash: cod ? huella(recSal, cod) : c.recHash, creado: c?.creado || new Date().toISOString(), cambiado: new Date().toISOString() };
+      sesionAdmin = { usuario: v('usuario'), hasta: 0 }; guardarSesion();
+      marcarAccion('Cambiar el acceso de administración');
+      if (cod) setTimeout(() => mostrarCodigo(cod), 50); else toast('Acceso actualizado');
+    }
+  });
+}
+function mostrarCodigo(cod) {
+  modal('Código de recuperación', `<p style="margin-top:0">Si alguna vez se olvida la contraseña, con este código se puede crear una nueva. <strong>Anotalo y guardalo en un lugar seguro</strong>: no se vuelve a mostrar.</p>
+    <div class="codigo-rec">${cod}</div><p class="small muted">Recepción no lo necesita: es sólo para la administración.</p>`);
+}
+function recuperarForm() {
+  const c = cuentaAdmin(); if (!c) return;
+  modal('Recuperar el acceso de administración', `<div class="fgrid">
+    ${field('Código de recuperación', `<input name="cod" required placeholder="XXXXX-XXXXX" style="text-transform:uppercase">`, 'span2')}
+    ${field('Contraseña nueva (mínimo 6)', `<input name="clave" type="password" required autocomplete="new-password">`)}
+    ${field('Repetir contraseña', `<input name="clave2" type="password" required autocomplete="new-password">`)}
+  </div>`, {
+    submit: 'Cambiar contraseña', sinDeshacer: true,
+    onSubmit: v => {
+      if (huella(c.recSal, v('cod').toUpperCase().replace(/\s/g, '')) !== c.recHash) { toast('El código de recuperación no es correcto', 'err'); return false; }
+      if (v('clave').length < 6 || v('clave') !== v('clave2')) { toast('Revisá la contraseña nueva', 'err'); return false; }
+      const cod = codigoRecuperacion(), sal = nuevaSal(), recSal = nuevaSal();
+      Object.assign(c, { sal, hash: huella(sal, v('clave')), recSal, recHash: huella(recSal, cod), cambiado: new Date().toISOString() });
+      sesionAdmin = { usuario: c.usuario, hasta: 0 }; guardarSesion();
+      marcarAccion('Recuperar el acceso de administración');
+      setTimeout(() => mostrarCodigo(cod), 50);
+    }
+  });
+}
+// cierre automático por inactividad
+['click', 'keydown'].forEach(ev => document.addEventListener(ev, () => { if (sesionAdmin) guardarSesion(); }, true));
+setInterval(() => { if (sesionAdmin && sesionAdmin.hasta < Date.now()) cerrarSesion(`Se cerró la sesión de administración por ${INACTIVIDAD_MIN} minutos sin uso`); }, 30000);
+
 /* =====================================================================
    PRECIOS POR MES, AUMENTOS, PLANES
    ===================================================================== */
@@ -1840,6 +1956,12 @@ function vConfig() {
   const ciclos = ciclosOrd(), act = cicloActual().anio;
   const inscFilas = [...gruposOrdenados().map(g => [g.id, `${CATS[g.categoria]} · ${g.nombre}`]), ['sg', 'Alumnos sin grupo (combos)']];
   return `${head('Configuración', 'Recepción, tarifas de cuotas, ciclos lectivos y copias de seguridad')}
+  ${(() => {
+    const c = cuentaAdmin();
+    if (!c) return `<section class="card admin-card"><div class="card-h"><h3>🔒 Acceso de administración (jefa)</h3></div><p class="muted" style="margin-top:0">Todavía no hay usuario de administración, así que <strong>cualquiera ve los totales</strong> del mes y de la semana. Creá el usuario y la contraseña de la jefa para que sólo ella pueda verlos.</p><button class="btn primary" data-act="adminCrear">Crear usuario y contraseña de administración</button></section>`;
+    if (!esAdmin()) return `<section class="card admin-card"><div class="card-h"><h3>🔒 Acceso de administración</h3></div><p class="muted" style="margin-top:0">Los totales del mes y de la semana, los reportes y el historial de cajas están protegidos. Sólo la administración puede cambiar este acceso.</p><button class="btn" data-act="loginAdmin">Ingresar como administración</button></section>`;
+    return `<section class="card admin-card"><div class="card-h"><h3>🔓 Acceso de administración</h3><span class="badge ok">Sesión iniciada: ${esc(c.usuario)}</span></div><p class="muted" style="margin-top:0">Sólo con este usuario se ven Reportes, el resumen de caja del mes, el historial de cajas y los totales del mes. La sesión se cierra sola después de ${INACTIVIDAD_MIN} minutos sin uso.</p><div class="vhead-actions"><button class="btn" data-act="adminCambiar">Cambiar usuario o contraseña</button><button class="btn" data-act="adminCodigo">Generar nuevo código de recuperación</button><button class="btn" data-act="logoutAdmin">Cerrar sesión</button><button class="btn danger" data-act="adminQuitar">Quitar el acceso</button></div></section>`;
+  })()}
   <div class="grid2">
     <section class="card"><div class="card-h"><h3>Personas de recepción</h3></div>
       ${db.config.recepcionistas.length ? `<div class="recep-list">${db.config.recepcionistas.map((n, i) => `<span class="tag big">${esc(n)} <button class="lnk del" data-act="recepQuitar" data-i="${i}" title="Quitar">✕</button></span>`).join('')}</div>` : '<p class="muted">Todavía no hay nadie cargado.</p>'}
@@ -1996,6 +2118,13 @@ const ACT = {
   grupoBorrar: d => grupoBorrarForm(grupo(d.id)),
   grupoReactivar: d => { const g = grupo(d.id); if (!g) return; marcarAccion(`Reactivar “${g.nombre}”`); g.inactivo = false; save(); render(); toast(`“${g.nombre}” reactivado`); },
   deshacer: () => deshacerUltima(),
+  loginAdmin: () => loginForm(),
+  logoutAdmin: () => cerrarSesion(),
+  recuperarAdmin: () => recuperarForm(),
+  adminCrear: () => crearAdminForm(),
+  adminCambiar: () => crearAdminForm(),
+  adminCodigo: () => { if (!esAdmin()) return loginForm(); const c = cuentaAdmin(), cod = codigoRecuperacion(); c.recSal = nuevaSal(); c.recHash = huella(c.recSal, cod); save({ sinDeshacer: true }); render(); mostrarCodigo(cod); },
+  adminQuitar: () => { if (!confirm('¿Quitar el acceso de administración? Los totales del mes y la semana van a quedar visibles para todos.')) return; delete db.config.admin; save({ sinDeshacer: true }); cerrarSesion('Acceso de administración eliminado'); },
   cpTodos: () => { const mes = ui.cpMes; for (const a of alumnosCP(mes)) if (!pagoDe(a.id, mes)) ui.cp[cpKey(mes, a.id)] = { ...(ui.cp[cpKey(mes, a.id)] || {}), on: true }; render(); },
   cpNinguno: () => { const mes = ui.cpMes; for (const k of Object.keys(ui.cp)) if (k.startsWith(mes + '|')) ui.cp[k].on = false; render(); },
   cpRegistrar: () => registrarPagosAnteriores(),
@@ -2199,7 +2328,8 @@ function render() {
   const rs = db.config.recepcionistas;
   $('#sideRecep').innerHTML = `<span>Atiende</span><select id="recepSel" data-ch="recep">${opts([['', rs.length ? '— Elegí tu nombre —' : '(cargar en Configuración)'], ...rs.map(n => [n, n])], rs.includes(recep) ? recep : '')}</select>
     <span style="margin-top:6px">Fecha de trabajo</span><input type="date" id="fechaOpSel" data-ch="fechaOp" value="${hoy()}" max="${todayISO()}" class="${esRetro() ? 'retro' : ''}">${esRetro() ? '<button class="lnk side-hoy" data-act="fechaHoy">Volver a hoy</button>' : ''}
-    ${(() => { const u = undoStack[undoStack.length - 1]; return `<button class="btn-undo" data-act="deshacer" ${u ? '' : 'disabled'} title="${u ? esc('Deshacer: ' + u.label) : 'No hay acciones para deshacer'}">↶ Deshacer${u ? `<small>${esc(u.label.length > 42 ? u.label.slice(0, 40) + '…' : u.label)}</small>` : ''}</button>`; })()}`;
+    ${(() => { const u = undoStack[undoStack.length - 1]; return `<button class="btn-undo" data-act="deshacer" ${u ? '' : 'disabled'} title="${u ? esc('Deshacer: ' + u.label) : 'No hay acciones para deshacer'}">↶ Deshacer${u ? `<small>${esc(u.label.length > 42 ? u.label.slice(0, 40) + '…' : u.label)}</small>` : ''}</button>`; })()}
+    ${hayAdmin() ? (esAdmin() ? `<div class="side-admin on">🔓 Administración: <strong>${esc(cuentaAdmin().usuario)}</strong><button class="lnk" data-act="logoutAdmin">Salir</button></div>` : `<button class="side-admin" data-act="loginAdmin">🔒 Ingresar como administración</button>`) : ''}`;
   const c = cajaDe(todayISO());
   $('#sideFoot').innerHTML = `Caja de hoy: <strong>${!c ? 'sin abrir' : c.cerrada ? 'cerrada' : 'abierta'}</strong><br>Efectivo: ${money(resumenCaja(todayISO()).esperado)}<br><span style="opacity:.7">Versión ${APP_VERSION}</span>`;
 }
@@ -2207,13 +2337,21 @@ function render() {
 /** Nombre que se muestra en “Deshacer” para cada tipo de acción. */
 const ACT_TXT = { anularMov: 'Anular un movimiento de caja', alumnoBaja: 'Dar de baja a un alumno', alumnoAlta: 'Reactivar un alumno', histToggle: 'Marcar/desmarcar una cuota anterior', histCol: 'Marcar un mes completo como pagado', inscPrev: 'Marcar una inscripción anterior', especBorrar: 'Eliminar una especialización', planBorrar: 'Eliminar un plan', planSGBorrar: 'Eliminar un combo', tallerBorrar: 'Eliminar un taller', tallerQuitar: 'Quitar a alguien de un taller', compBorrar: 'Eliminar una competencia', compQuitar: 'Quitar un participante de competencia', compViaja: 'Cambiar si viaja a la competencia', muestraBorrar: 'Eliminar una muestra', entradaBorrar: 'Quitar un vendedor de entradas', vendioTodo: 'Marcar entradas vendidas', asistQuitar: 'Quitar un asistente de una clase', horarioBorrar: 'Eliminar una clase del horario', tarifaBorrar: 'Eliminar un período de tarifas', recepQuitar: 'Quitar una persona de recepción', reabrirCaja: 'Reabrir una caja', abrirCaja: 'Abrir caja', prodBorrar: 'Eliminar un producto', claseBorrar: 'Eliminar una asistencia', borrarTodo: 'Borrar todos los datos', demo: 'Cargar datos de ejemplo' };
 const CH_TXT = { tarifaV: 'Cambiar un importe de cuota', tarifaX: 'Cambiar un adicional', tarifaNom: 'Cambiar el nombre de un período', tarifaDesde: 'Cambiar desde cuándo rige un período', cicloInsc: 'Cambiar el valor de una inscripción', cicloDesde: 'Cambiar el inicio de un ciclo', cicloAbierta: 'Habilitar/deshabilitar inscripción anticipada', tramo: 'Cambiar los días de un tramo', cfg: 'Cambiar la configuración', config: 'Cambiar la configuración', entrada: 'Cambiar entradas de una muestra', importar: 'Restaurar una copia de seguridad' };
+/** Acciones que sólo puede hacer la administración (cuando ya se creó su acceso). */
+const SOLO_ADMIN = new Set(['csvMovsMes', 'csvTodosMovs', 'csvReporte', 'csvCuotas', 'demo', 'borrarTodo', 'adminQuitar', 'adminCambiar']);
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
   const fn = ACT[el.dataset.act]; if (!fn) return;
+  e.preventDefault();
+  if (SOLO_ADMIN.has(el.dataset.act) && !esAdmin()) { toast('Esto es sólo para administración', 'err'); loginForm(); return; }
   marcarAccion(ACT_TXT[el.dataset.act] || null);
-  e.preventDefault(); fn(el.dataset, el);
+  fn(el.dataset, el);
 });
-document.addEventListener('change', e => { const el = e.target.closest('[data-ch]'); if (el && CH[el.dataset.ch]) { marcarAccion(CH_TXT[el.dataset.ch] || null); CH[el.dataset.ch](el); } });
+document.addEventListener('change', e => {
+  const el = e.target.closest('[data-ch]'); if (!el || !CH[el.dataset.ch]) return;
+  if (el.dataset.ch === 'importar' && !esAdmin()) { el.value = ''; toast('Restaurar una copia es sólo para administración', 'err'); loginForm(); return; }
+  marcarAccion(CH_TXT[el.dataset.ch] || null); CH[el.dataset.ch](el);
+});
 document.addEventListener('input', e => {
   const el = e.target.closest('[data-in]'); if (el && IN[el.dataset.in]) IN[el.dataset.in](el);
   const f = e.target.closest('form[data-form=inscribir]'); if (f) previewAlumno(f);
